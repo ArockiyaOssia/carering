@@ -48,8 +48,8 @@ export async function placeCall(base, { p, type, slot, retry }) {
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
   await prewarm(allLines(s).map(l => l.text), p.lang);
-  const body = new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}`, Timeout: '30' });
-  for (const ev of ['initiated', 'ringing', 'answered', 'completed']) body.append('StatusCallbackEvent', ev);
+  // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
+  const body = new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` });
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
     method: 'POST',
     headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` },
@@ -59,7 +59,7 @@ export async function placeCall(base, { p, type, slot, retry }) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     sessions.delete(id);
-    throw Object.assign(new Error(j.message || `Twilio ${r.status}`), { status: 502 });
+    throw Object.assign(new Error(j.message || `Twilio ${r.status}`), { status: 400 }); // not 5xx: the tunnel would hide the message
   }
   session.status = 'dialing';
   return id;

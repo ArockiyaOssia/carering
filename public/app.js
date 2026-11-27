@@ -375,8 +375,8 @@ async function runRealCall(p, type, slot, retry) {
   let id;
   try {
     const r = await post('/api/realcall', { patient: p, type, slot, retry });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || r.status);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.id) throw new Error(j.error || `HTTP ${r.status}`);
     id = j.id;
   } catch (e) {
     return end(call, `real call failed: ${e.message}`);
