@@ -6,6 +6,10 @@ import { classify } from './public/core.js';
 import { tts, prewarm } from './voice.js';
 
 const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
+const HINTS = { // words patients say, to bias the phone line's speech recognition
+  ta: ['எடுத்துட்டேன்', 'சாப்டேன்', 'இன்னும் இல்ல', 'ஆமா', 'இல்ல', 'தலை சுத்துது', 'நெஞ்சு வலி', 'ஸ்பெல்லிங்', 'புரியல'],
+  hi: ['ले ली', 'खा ली', 'अभी नहीं', 'हाँ', 'नहीं', 'चक्कर', 'सीने में दर्द', 'स्पेलिंग', 'समझ नहीं'],
+};
 const sessions = new Map(); // shortcut: in memory, lost on restart; fine for a demo server
 const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWILIO_AUTH_TOKEN, from: process.env.TWILIO_FROM });
 
@@ -36,8 +40,10 @@ async function twiml(session, out) {
     body = `${audio}<Hangup/>`;
   } else {
     // Audio inside Gather: the patient can press 1 or answer while the question is still playing.
+    // Twilio does the line-side voice work: barge-in, end-of-speech detection and recognition, helped by hints.
     const keys = out.listen.mode === 'keys';
-    body = `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ' speechTimeout="auto"'} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}">${audio}</Gather>`;
+    const hints = [...s.meds.map(m => m.name), ...(HINTS[s.p.lang] ?? [])].join(',');
+    body = `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ` speechTimeout="auto" hints="${xml(hints)}"`} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}">${audio}</Gather>`;
   }
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
 }

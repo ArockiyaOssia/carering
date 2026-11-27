@@ -1,5 +1,6 @@
 // CareRing browser app: doctor console, keypad-phone simulator (or a real Twilio call), live call and dashboard.
-import { parsePrescription, classify, classifyDoubt, line, spokenPlan, colourFor, COLOURS, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { parsePrescription, classify, classifyDoubt, infoRequest, line, spokenPlan, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { Mic } from './voice-io.js';
 import { startCall, step, noAnswer, allLines } from './flows.js';
 
 const DEMO_MIN = 300; // one simulated minute in ms, so a "10-minute" retry takes 3 s on video
@@ -25,8 +26,8 @@ const seed = () => ({
     family: { name: 'Sunita', phone: '9876500012' }, teach: 'pending',
     plan: {
       medicines: [
-        { name: 'Amlodipine', strength: '5 mg', times: ['morning'], food: 'any', days: 30, colour: 'white', uncertain: [] },
-        { name: 'Glimepiride', strength: '1 mg', times: ['morning'], food: 'before', days: 30, colour: 'pink', uncertain: [] },
+        { name: 'Amlodipine', strength: '5 mg', times: ['morning'], food: 'any', days: 30, colour: 'white', shape: 'round', uncertain: [] },
+        { name: 'Glimepiride', strength: '1 mg', times: ['morning'], food: 'before', days: 30, colour: 'pink', shape: 'oval', uncertain: [] },
       ],
       warnings: ['giddiness', 'sweating'],
     },
@@ -43,7 +44,7 @@ function save() {
 
 // ---------- providers ----------
 
-let cfg = { voice: false, llm: null, phone: false };
+let cfg = { voice: false, stt: false, llm: null, phone: false };
 async function loadConfig() {
   try { cfg = await (await fetch('/api/config')).json(); } catch { /* static hosting: offline mode */ }
   $('#realCall').disabled = !cfg.phone;
@@ -81,26 +82,91 @@ function speakBrowser(text, lang) {
   });
 }
 
-async function speakSarvam(text, lang) {
+// Plays one line. With bargeIn, a stricter VAD listens meanwhile and stops the agent when the patient talks.
+async function speakSarvam(text, lang, bargeIn) {
   const r = await post('/api/tts', { text, lang });
   if (!r.ok) throw new Error(`tts ${r.status}`);
   const { id } = await r.json();
-  await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const a = new Audio(`/tts/${id}.mp3`);
-    a.onended = resolve;
-    a.onerror = () => reject(new Error('audio failed'));
-    a.play().catch(reject);
+    let off = null;
+    const done = result => { off?.(); mic.strict = false; resolve(result); };
+    a.onended = () => done('done');
+    a.onerror = () => { off?.(); mic.strict = false; reject(new Error('audio failed')); };
+    a.play().then(() => {
+      if (!bargeIn || !micOn || !$('#bargeIn').checked) return;
+      mic.strict = true;
+      const t0 = performance.now();
+      off = mic.on('start', () => { if (performance.now() - t0 > 600) { a.pause(); done('interrupted'); } }); // skip our own onset
+    }).catch(reject);
   });
 }
 
-async function speak(text, lang) {
+async function speak(text, lang, bargeIn = false) {
   $('#screen').classList.add('speaking');
   try {
     if (cfg.voice) {
-      try { return await speakSarvam(text, lang); } catch (e) { console.warn('Sarvam voice failed, using browser voice:', e.message); }
+      try { return await speakSarvam(text, lang, bargeIn); } catch (e) { console.warn('Sarvam voice failed, using browser voice:', e.message); }
     }
     await speakBrowser(text, lang);
+    return 'done';
   } finally { $('#screen').classList.remove('speaking'); }
+}
+
+// ---------- microphone: echo cancellation, noise suppression, VAD, Sarvam speech-to-text ----------
+
+const mic = new Mic();
+let micOn = false, micStarting = null;
+// Starts the mic once (permission prompt). Never blocks a call for more than 4 s: chips, typing and keypad still work.
+async function ensureMic() {
+  if (micOn || !cfg.stt) return micOn;
+  micStarting ??= mic.start().then(startMeter, e => { console.warn('microphone unavailable:', e.message); micStarting = null; });
+  await Promise.race([micStarting, wait(4000)]);
+  return micOn;
+}
+function startMeter() {
+  micOn = true;
+  {
+    const meter = () => {
+      $('#vadLevel').style.width = `${Math.min(100, (mic.level / 0.12) * 100)}%`;
+      $('#vadFloor').style.left = `${Math.min(100, (mic.threshold() / 0.12) * 100)}%`;
+      $('#vadState').textContent = mic.speaking ? 'speech' : 'quiet';
+      $('#vad').classList.toggle('talking', mic.speaking);
+      requestAnimationFrame(meter);
+    };
+    $('#vad').hidden = false;
+    meter();
+  }
+}
+
+// One utterance through VAD + Sarvam STT, racing chips, typing and keypad.
+function listenSarvam(lang, timeout) {
+  return new Promise(resolve => {
+    let done = false, cancel = () => {};
+    const finish = r => { if (done) return; done = true; pendingReply = null; showMic(false); cancel(); resolve(r); };
+    pendingReply = finish;
+    showMic(true, `Listening (${SPEECH[lang]}), speak any time`);
+    cancel = mic.listen({
+      timeoutMs: timeout,
+      onStart: () => showMic(true, 'Hearing you…'),
+      onEnd: async heard => {
+        if (heard === undefined || done) return;
+        if (!heard) return finish({ type: 'silence' });
+        showMic(true, 'Transcribing with Sarvam…');
+        // Clarity from the signal-to-noise ratio: a noisy line asks to confirm before saving.
+        const conf = Math.round(Math.max(0.2, Math.min(0.97, (heard.snrDb - 4) / 20)) * 100) / 100;
+        try {
+          const r = await fetch(`/api/stt?lang=${lang}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: heard.wav });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error);
+          finish({ type: 'speech', text: j.transcript, conf, via: 'Sarvam STT' });
+        } catch (e) {
+          console.warn('speech-to-text failed:', e.message);
+          finish({ type: 'speech', text: '', conf: 0.2, via: 'mic' }); // unclear: ask again, then keypad
+        }
+      },
+    });
+  });
 }
 
 const prewarm = (lines, lang) => { if (cfg.voice) post('/api/prewarm', { texts: lines.map(l => l.text), lang }).catch(() => {}); };
@@ -109,6 +175,7 @@ function showMic(on, text = '') { $('#mic').hidden = !on; $('#micText').textCont
 
 let pendingReply = null; // set while the agent waits for the patient: mic, chip, typed text or keypad
 function listenReply(lang, { keysOnly = false, timeout = 9000 } = {}) {
+  if (micOn && !keysOnly) return listenSarvam(lang, timeout);
   return new Promise(resolve => {
     let rec, timer, done = false;
     const finish = r => {
@@ -241,17 +308,26 @@ function end(call, outcome) {
   addLine(call, 'system', `Call ended: ${outcome}`);
 }
 
-async function agentSays(call, p, text, en) {
+async function agentSays(call, p, text, en, bargeIn = false) {
   addLine(call, 'agent', text, { en });
-  await speak(text, p.lang);
+  return speak(text, p.lang, bargeIn);
 }
-async function sayAll(call, p, items) {
-  for (const l of items) l.system ? addLine(call, 'system', l.system) : await agentSays(call, p, l.text, l.en);
+// Says the lines in order; stops early if the patient interrupts (barge-in).
+async function sayAll(call, p, items, bargeIn = false) {
+  for (const l of items) {
+    if (l.system) { addLine(call, 'system', l.system); continue; }
+    if (await agentSays(call, p, l.text, l.en, bargeIn) === 'interrupted') {
+      addLine(call, 'system', 'Patient interrupted: agent stops and listens');
+      return 'interrupted';
+    }
+    await wait(150); // natural pause between sentences
+  }
+  return 'done';
 }
 
 async function hear(call, p, listen = {}) {
   const r = await listenReply(p.lang, { keysOnly: listen.mode === 'keys', timeout: (listen.timeout ?? 9) * 1000 });
-  if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? classify(r.text).intent, via: r.via });
+  if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? (infoRequest(r.text) ? 'tablet help' : classify(r.text).intent), via: r.via });
   else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
   else addLine(call, 'system', 'Silence');
   return r;
@@ -272,10 +348,10 @@ const CHIPS = {
   yesno: p => (p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]),
   dose: p => (p.lang === 'hi'
     ? [chip('हाँ जी, ले ली', 'took it'), chip('ले ली', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('अभी नहीं', 'not yet'),
-      chip('वो घर पर नहीं हैं', 'someone else answers'), chip('चक्कर आ रहे हैं', 'feeling giddy', { kind: 'red' }), noise(p)]
+      chip('वो घर पर नहीं हैं', 'someone else answers'), chip('चक्कर आ रहे हैं', 'feeling giddy', { kind: 'red' }), chip('नाम समझ नहीं आया, स्पेलिंग बताइए', 'spell the name'), noise(p)]
     : [chip('எடுத்துட்டேன்', 'took it'), chip('எடுத்துட்டேன்', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('இன்னும் இல்ல', 'not yet'),
       chip(p.gender === 'M' ? 'ஐயா இல்ல, வெளிய போயிருக்காங்க' : 'அம்மா இல்ல, வெளிய போயிருக்காங்க', 'someone else answers'),
-      chip('தலை சுத்துது', 'feeling giddy', { kind: 'red' }), noise(p)]),
+      chip('தலை சுத்துது', 'feeling giddy', { kind: 'red' }), chip('பேர் புரியல, ஸ்பெல்லிங் சொல்லுங்க', 'spell the name'), noise(p)]),
   teach: p => [
     chip(spokenPlan(p.plan.medicines, p.lang), 'all correct'),
     chip(spokenPlan(p.plan.medicines, p.lang, true), 'one mistake'),
@@ -286,9 +362,9 @@ const CHIPS = {
     const m1 = p.plan.medicines[1] ?? m0, m2 = p.plan.medicines[2] ?? m0;
     return p.lang === 'hi'
       ? [chip(`${tablet(m1, 'hi')} ख़त्म हो गई, दोबारा लेनी है?`, 'ran out, buy again?'), chip(`${tablet(m2, 'hi')} कब लेनी है?`, 'when do I take it?'),
-        chip(`${m0.name} बंद कर दूँ?`, 'can I stop it?'), chip('सीने में दर्द है', 'chest pain', { kind: 'red' })]
+        chip(`${m0.name} बंद कर दूँ?`, 'can I stop it?'), chip('कौन सी गोली कैसी दिखती है?', 'what do they look like?'), chip('सीने में दर्द है', 'chest pain', { kind: 'red' })]
       : [chip(`${tablet(m1, 'ta')} தீர்ந்துடுச்சு, திரும்ப வாங்கணுமா?`, 'ran out, buy again?'), chip(`${tablet(m2, 'ta')} எப்போ சாப்பிடணும்?`, 'when do I take it?'),
-        chip(`${m0.name} நிறுத்தலாமா?`, 'can I stop it?'), chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' })];
+        chip(`${m0.name} நிறுத்தலாமா?`, 'can I stop it?'), chip(`${m1.name} ஸ்பெல்லிங் சொல்லுங்க`, 'spell it'), chip('எந்த மாத்திரை எப்படி இருக்கும்?', 'what do they look like?'), chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' })];
   },
 };
 
@@ -356,9 +432,10 @@ async function runCall(p, type, slot = null, retry = false) {
   let out;
   if (!(await ringWithRetry(p, call))) out = { say: [], ...noAnswer(s) };
   else {
+    await ensureMic();
     out = step(s, { type: 'start' });
     for (;;) {
-      await sayAll(call, p, out.say);
+      await sayAll(call, p, out.say, !out.end);
       if (out.end) break;
       setChips(out.listen.chips ? CHIPS[out.listen.chips](p) : []);
       out = step(s, await hear(call, p, out.listen));
@@ -401,7 +478,8 @@ async function doubtLine(p) {
   addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in 10 s (demo: 3 s)`);
   await wait(3000);
   if (!(await ring(p, call))) return end(call, 'call-back not answered');
-  await agentSays(call, p, ...Object.values(line(p.lang, 'doubtOpen', { p, doctor: p.doctor })));
+  await ensureMic();
+  await agentSays(call, p, ...Object.values(line(p.lang, 'doubtOpen', { p, doctor: p.doctor })), true);
   setChips(CHIPS.doubt(p));
   let r = await hear(call, p, { label: 'question', timeout: 15 });
   if (r.type !== 'speech') {
@@ -427,9 +505,10 @@ async function doubtLine(p) {
       return end(call, `RED FLAG: ${FLAG_EN[c.flag]}`);
     }
   }
-  addLine(call, 'system', 'Checking the approved plan…');
+  const thinking = say('checking'); // fill the silence while the plan is checked
   const ans = await answerDoubt(p, r.text);
-  if (ans) await agentSays(call, p, ans.text, ans.en);
+  await thinking;
+  if (ans) for (const l of ans.lines) await agentSays(call, p, l.text, l.en);
   else {
     await say('offPlan');
     state.tickets.unshift({ pid: p.id, question: r.text, at: Date.now(), status: 'open' });
@@ -438,17 +517,20 @@ async function doubtLine(p) {
   end(call, ans ? `answered from the plan (${ans.source})` : 'sent to the doctor as a doubt ticket');
 }
 
+// Returns { lines: [{text, en}], source } or null (goes to the doctor).
 async function answerDoubt(p, question) {
+  const d = classifyDoubt(question, p.plan.medicines);
+  // Spelling and "what does it look like" come straight from the plan, letter-exact.
+  if (d.kind === 'spell' || d.kind === 'describe') return { lines: d.meds.map(med => line(p.lang, d.kind, { p, med })), source: 'plan' };
   try {
     const r = await post('/api/doubt', { patient: { name: p.name, lang: p.lang, gender: p.gender, doctor: p.doctor }, plan: p.plan, question });
     if (!r.ok) throw new Error(r.status);
     const a = await r.json();
-    if (a.kind === 'answered' && a.answer) return { text: a.answer, en: a.answer_english, source: a.source };
+    if (a.kind === 'answered' && a.answer) return { lines: [{ text: a.answer, en: a.answer_english }], source: a.source };
   } catch { /* AI unavailable: the rules below still answer plan questions */ }
   // The AI can be over-cautious; a clear refill or timing question about a listed tablet is still answered from the plan.
-  const d = classifyDoubt(question, p.plan.medicines);
-  if (d.kind === 'refill') return { ...line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med }), source: 'plan rules' };
-  if (d.kind === 'timing') return { ...line(p.lang, 'med', { p, med: d.med }), source: 'plan rules' };
+  if (d.kind === 'refill') return { lines: [line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med })], source: 'plan rules' };
+  if (d.kind === 'timing') return { lines: [line(p.lang, 'med', { p, med: d.med })], source: 'plan rules' };
   return null;
 }
 
@@ -484,6 +566,7 @@ function renderMeds() {
         <input class="name${u('name')}" data-f="name" value="${esc(m.name)}" placeholder="Medicine" aria-label="Medicine name">
         <input class="strength${u('strength')}" data-f="strength" value="${esc(m.strength)}" aria-label="Strength">
         <select data-f="colour" aria-label="Tablet colour"><option value="">colour?</option>${Object.keys(COLOURS).map(c => `<option ${c === m.colour ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        <select data-f="shape" aria-label="Tablet shape"><option value="">shape?</option>${Object.keys(SHAPES).map(c => `<option ${c === m.shape ? 'selected' : ''}>${c}</option>`).join('')}</select>
         <button type="button" class="tiny ghost" data-del="${i}" aria-label="Remove ${esc(m.name)}">Remove</button>
       </div>
       <div class="med-row">
@@ -509,7 +592,7 @@ $('#meds').addEventListener('change', e => {
     const f = e.target.dataset.f;
     m[f] = f === 'days' ? Number(e.target.value) || 0 : e.target.value.trim();
     if (f !== 'days' || m.days > 0) drop(f);
-    if (f === 'name' && !m.colour) m.colour = colourFor(m.name);
+    if (f === 'name') { m.colour ||= colourFor(m.name); m.shape ||= shapeFor(m.name); }
   }
   renderMeds();
 });
@@ -543,7 +626,7 @@ $('#structureBtn').onclick = async () => {
     plan = parsePrescription(text);
     source = 'offline rules';
   }
-  for (const m of plan.medicines) { m.colour ||= colourFor(m.name); m.uncertain ??= []; }
+  for (const m of plan.medicines) { m.colour ||= colourFor(m.name); m.shape ||= shapeFor(m.name); m.uncertain ??= []; }
   draft = plan;
   const known = state.patients.find(p => p.name.toLowerCase() === String(plan.patient.name).toLowerCase());
   $('#pName').value = plan.patient.name || '';

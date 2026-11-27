@@ -123,6 +123,14 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 
 .live { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: #fff; padding: 12px; min-height: 520px; }
 .live-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.vad { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.vad-label { font-weight: 700; }
+.vad-bar { position: relative; flex: 1; max-width: 220px; height: 8px; border-radius: 99px; background: #eceff3; overflow: hidden; }
+.vad-bar i { position: absolute; inset: 0 auto 0 0; width: 0; background: #94a3b8; border-radius: 99px; transition: width .05s linear; }
+.vad.talking .vad-bar i { background: var(--good); }
+.vad-bar b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .5; }
+.vad.talking #vadState { color: var(--good-ink); font-weight: 700; }
+.vad .toggle { margin-left: auto; font-size: 12px; }
 .mic { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: #fdecec; color: var(--crit-ink); margin-bottom: 8px; font-weight: 600; }
 .mic .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--critical); animation: blink 1s infinite; flex: none; }
 @keyframes blink { 50% { opacity: .25; } }

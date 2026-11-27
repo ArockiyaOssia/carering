@@ -84,6 +84,18 @@ assert.equal(step(call, sp(spokenPlan(meds, 'ta'))).end, 'understood (teach-back
 assert.equal(run(startCall({ type: 'explain', p: saroja }), [{ type: 'silence' }, { type: 'silence' }]).end, 'teach-back failed: ASHA visit');
 for (const type of ['explain', 'dose']) for (const l of allLines(startCall({ type, p: saroja, slot: 'morning' }))) assert.ok(l.text && !/undefined/.test(l.text), l.text);
 
+// Tablet help: spelling and description, by name or colour, in any script.
+const { infoRequest } = await import('./public/core.js');
+assert.deepEqual(['Glycomet spelling sollunga', 'பேர் புரியல', 'कौन सी गोली है?', 'eduthutten'].map(infoRequest), ['spell', 'describe', 'describe', null]);
+call = dose();
+out = run(call, [sp('வெள்ளை மாத்திரை ஸ்பெல்லிங் சொல்லுங்க')]);
+assert.ok(out.say[0].text.includes('G, L, Y, C, O, M, E, T') && out.say.at(-1).text.includes('சாப்டீங்களா'), JSON.stringify(out.say));
+assert.equal(call.phase, 'dose');
+out = run(dose(), [sp('peru puriyala')]);
+assert.equal(out.say.length, 3); // both morning tablets described, then the question again
+assert.equal(classifyDoubt('Telma spelling?', meds).kind, 'spell');
+assert.equal(classifyDoubt('எந்த மாத்திரை எப்படி இருக்கும்?', meds).meds.length, 3);
+
 console.log('all checks passed');
 
 // Twilio signature check against the documented test vector.

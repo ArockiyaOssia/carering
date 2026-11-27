@@ -1,11 +1,11 @@
 // Call flows as one small state machine, shared by the browser simulator and real phone calls.
 // step(session, input) -> { say: [{text, en} | {system}], listen: null | {mode, chips, timeout, label}, end: null | outcome, effects: [] }
 // input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'}
-import { classify, teachBack, line, FLAG_EN } from './core.js';
+import { classify, teachBack, line, infoRequest, medMentions, FLAG_EN } from './core.js';
 
 export function startCall({ type, p, slot = null, retry = false }) {
   const meds = type === 'dose' ? p.plan.medicines.filter(m => m.times.includes(slot)) : p.plan.medicines;
-  return { type, p, slot, retry, meds, phase: 'new', attempt: 0, misses: 0, silences: 0, flag: null };
+  return { type, p, slot, retry, meds, phase: 'new', attempt: 0, misses: 0, silences: 0, infos: 0, flag: null };
 }
 
 const lineFor = (s, key, ctx = {}) => line(s.p.lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
@@ -65,6 +65,15 @@ export function step(s, input) {
     return back === 'teach' ? askTeach(false) : askDose();
   }
 
+  // "Spell it" / "what does it look like" / "didn't get the name": describe the tablet, then ask again.
+  const info = speech && speech.intent !== 'red_flag' && ['teach', 'dose'].includes(s.phase) && s.infos < 3 ? infoRequest(input.text) : null;
+  if (info) {
+    s.infos++;
+    const named = [...new Set(medMentions(input.text, s.meds).map(m => m.med))];
+    for (const k of named.length ? named : s.meds.map((_, k) => k)) add(info, { med: s.meds[k] });
+    return s.phase === 'teach' ? askTeach(true) : askDose();
+  }
+
   if (s.type === 'explain') {
     if (s.phase === 'new') {
       add('greet'); add('intro');
@@ -111,6 +120,7 @@ export function allLines(s) {
     ? ['greet', 'intro', 'teachAsk', 'tryAgain', 'fix', 'correct', 'close', 'teachFail', 'otherPerson', 'silence', 'redAction']
     : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction'];
   const lines = keys.map(k => lineFor(s, k));
+  for (const med of s.meds) lines.push(lineFor(s, 'describe', { med }), lineFor(s, 'spell', { med }));
   if (s.type === 'explain') {
     for (const med of s.meds) lines.push(lineFor(s, 'med', { med }));
     if (s.p.plan.warnings?.length) lines.push(lineFor(s, 'warn', { warnings: s.p.plan.warnings }));

@@ -14,6 +14,16 @@ export const FORMULARY = {
   metoprolol: '', clopidogrel: '', insulin: '', azithromycin: '', amoxicillin: '', cetirizine: '',
 };
 
+// Demo seed shapes; the doctor can edit them. Patients who can't read the name know the tablet by look.
+const SEED_SHAPE = { glycomet: 'round', telma: 'oval', atorva: 'round', amlodipine: 'round', glimepiride: 'oval' };
+export const shapeFor = name => SEED_SHAPE[String(name).toLowerCase()] || '';
+export const SHAPES = {
+  round: { en: 'round', ta: 'உருண்டையான', hi: 'गोल' },
+  oval: { en: 'oval', ta: 'முட்டை வடிவ', hi: 'अंडाकार' },
+  long: { en: 'long', ta: 'நீளமான', hi: 'लंबी' },
+  capsule: { en: 'capsule', ta: 'கேப்ஸ்யூல்', hi: 'कैप्सूल' },
+};
+
 export const COLOURS = {
   white: { en: 'white', ta: 'வெள்ளை', hi: 'सफ़ेद', say: ['white', 'vellai', 'வெள்ளை', 'safed', 'सफ़ेद', 'सफेद'] },
   yellow: { en: 'yellow', ta: 'மஞ்சள்', hi: 'पीली', say: ['yellow', 'manjal', 'மஞ்சள்', 'peeli', 'पीली', 'पीला', 'पीले'] },
@@ -173,7 +183,7 @@ export function parsePrescription(input) {
       uncertain.push('name');
     }
     if (!sureTimes) uncertain.push('times');
-    return { name, strength: `${m[2]} ${m[3] ? m[3].toLowerCase() : 'mg'}`, times, food: foodFrom(rest), days, colour: colourFor(name), uncertain };
+    return { name, strength: `${m[2]} ${m[3] ? m[3].toLowerCase() : 'mg'}`, times, food: foodFrom(rest), days, colour: colourFor(name), shape: shapeFor(name), uncertain };
   });
   for (const m of medicines) {
     if (!m.days) m.days = globalDays;
@@ -282,7 +292,21 @@ const DOUBT = {
     'தீர்ந்து', 'தீந்து', 'வாங்கணு', 'வாங்கனு', 'ख़त्म', 'खत्म', 'दोबारा'],
 };
 
-// Rules answer to a doubt-line question (used when Claude is not available).
+// "Spell it" / "what does it look like" / "I didn't get the name": the patient may not know tablet names.
+const INFO = {
+  spell: ['spell', 'spelling', 'ஸ்பெல்லிங்', 'ஸ்பெல்', 'எழுத்து', 'ezhuthu', 'स्पेलिंग', 'स्पेल', 'अक्षर'],
+  describe: ['puriyala', 'puriyalai', 'புரியல', 'புரியலை', 'peru enna', 'per enna', 'பேர் என்ன', 'பெயர் என்ன', 'எப்படி இருக்கும்', 'eppadi irukkum',
+    'எந்த மாத்திரை', 'endha maathirai', 'enna maathirai', 'என்ன மாத்திரை', 'which tablet', 'what tablet', 'look like', 'shape', 'name',
+    'नाम क्या', 'कैसी दिखती', 'कैसी है', 'कौन सी गोली', 'कौनसी गोली', 'समझ नहीं', 'samajh nahi'],
+};
+export function infoRequest(text) {
+  const t = norm(text);
+  for (const kind of ['spell', 'describe']) if (INFO[kind].some(e => findAt(t, e) !== -1)) return kind;
+  return null;
+}
+
+// Rules answer to a doubt-line question (used when the AI is not available).
+// meds: the medicines the answer is about (one when the question names one, else all).
 export function classifyDoubt(text, meds) {
   const c = classify(text);
   if (c.intent === 'red_flag') return { kind: 'red_flag', flag: c.flag, hits: c.hits };
@@ -290,8 +314,11 @@ export function classifyDoubt(text, meds) {
   const has = list => list.some(e => findAt(t, e) !== -1);
   const idx = [...new Set(medMentions(text, meds).map(m => m.med))];
   const med = idx.length === 1 ? meds[idx[0]] : meds.length === 1 ? meds[0] : null;
-  if (has(DOUBT.offplan) || !med) return { kind: 'ask_doctor', med };
-  if (has(DOUBT.refill)) return { kind: 'refill', med };
+  if (has(DOUBT.offplan)) return { kind: 'ask_doctor', med };
+  if (med && has(DOUBT.refill)) return { kind: 'refill', med };
+  const info = infoRequest(text);
+  if (info) return { kind: info, med, meds: med ? [med] : meds };
+  if (!med) return { kind: 'ask_doctor', med };
   return { kind: 'timing', med };
 }
 
@@ -328,7 +355,14 @@ function medText(lang, m) {
   if (lang === 'hi') return `${[m.name, col ? `${col.hi} गोली` : 'गोली', hiTimes(m.times), HI_FOOD[m.food]].filter(Boolean).join(', ')}। ${hiDur(m.days)} लेनी है।`;
   return `${[m.name, col ? `${col.ta} மாத்திரை` : 'மாத்திரை', taTimes(m.times), TA_FOOD[m.food]].filter(Boolean).join(', ')}. ${taDur(m.days)} சாப்பிடணும்.`;
 }
-const medEn = m => `${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
+const letters = name => [...String(name).toUpperCase()].filter(c => /[A-Z0-9]/.test(c)).join(', ');
+function lookText(lang, m) { // "white round tablet" in the patient's language
+  const col = COLOURS[m.colour], sh = SHAPES[m.shape];
+  if (lang === 'hi') return `${col ? `${col.hi} रंग की ` : ''}${sh ? `${sh.hi} ` : ''}गोली`;
+  if (lang === 'en') return `${col ? `${col.en} ` : ''}${sh ? `${sh.en} ` : ''}tablet`;
+  return `${col ? `${col.ta} கலர், ` : ''}${sh ? `${sh.ta} ` : ''}மாத்திரை`;
+}
+const medEn = m =>`${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
 
 const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'ஐயா' : 'அம்மா');
 const honourEn = p => (p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'ayya' : 'amma');
@@ -364,6 +398,9 @@ const TPL = {
   refill: c => [`ஆமா ${honour(c.p)}, ${c.med.name} ${taDur(c.med.days)} சாப்பிடணும். பார்மசில வாங்கிக்கோங்க.`, `हाँ जी, ${c.med.name} ${hiDur(c.med.days)} लेनी है। केमिस्ट से ले लीजिए।`, `Yes, ${c.med.name} is for ${enDur(c.med.days)}. Please buy more at the pharmacy.`],
   offPlan: c => [`இதை ${c.doctor} கிட்ட கேட்டு சொல்றேன். அதுவரைக்கும் மாத்திரையை நிறுத்தாதீங்க.`, `यह मैं ${c.doctor} से पूछकर बताती हूँ। तब तक दवाई बंद मत कीजिए।`, `I'll ask ${c.doctor} and call you back. Until then, don't stop your tablets.`],
   bye: c => [`நன்றி ${honour(c.p)}, வணக்கம்.`, 'धन्यवाद जी, नमस्ते।', 'Thank you, goodbye.'],
+  describe: c => [`${c.med.name}: ${lookText('ta', c.med)}. ${taTimes(c.med.times)} சாப்பிடணும்.`, `${c.med.name}: ${lookText('hi', c.med)}। ${hiTimes(c.med.times)} लेनी है।`, `${c.med.name} is the ${lookText('en', c.med)}, taken ${enTimes(c.med.times)}.`],
+  spell: c => [`${c.med.name} ஸ்பெல்லிங்: ${letters(c.med.name)}. அது ${lookText('ta', c.med)}.`, `${c.med.name} की स्पेलिंग: ${letters(c.med.name)}। यह ${lookText('hi', c.med)} है।`, `${c.med.name} is spelt ${letters(c.med.name)}. It is the ${lookText('en', c.med)}.`],
+  checking: c => [`ஒரு நிமிஷம் ${honour(c.p)}, பார்க்கறேன்.`, 'एक मिनट जी, देखती हूँ।', 'One moment, let me check.'],
 };
 export const LINE_KEYS = Object.keys(TPL);
 

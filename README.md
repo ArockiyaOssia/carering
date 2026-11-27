@@ -33,6 +33,20 @@ flowchart LR
 5. **Escalation**. After two missed doses in a row, the agent calls the family contact and notifies the ASHA worker.
 6. **Someone else answers** ("Amma illa"). The agent shares no medical details and calls back later.
 
+### A real voice agent, not a chatbot with a speaker
+| | Browser phone simulator | Real phone call (Twilio) |
+|---|---|---|
+| Echo cancellation, noise suppression, auto gain | Browser microphone processing (`getUserMedia` constraints) | Carrier and Twilio line processing |
+| Voice activity detection | Energy VAD with an adaptive noise floor: speech starts after 120 ms and ends after 800 ms of quiet. A live meter shows the mic level against the threshold. | Twilio end-of-speech detection (`speechTimeout="auto"`) |
+| Interruption (barge-in) | A stricter VAD keeps listening while the agent talks. When the patient speaks, the agent stops mid-sentence and listens. | Questions play inside `<Gather>`, so the patient can answer or press 1 while the agent is still speaking. |
+| Speech recognition | Sarvam Saaras (Tamil, Hindi, mixed speech) on 16 kHz audio with 0.5 s of pre-roll | Twilio recognition in `ta-IN` / `hi-IN`, with hints (tablet names, common replies) |
+| Unclear audio | A low signal-to-noise ratio means the agent confirms before saving, then falls back to the keypad. | Same engine: say it again, then the keypad |
+
+Small touches make it feel like a person: short pauses between sentences, "one moment, let me check" while a doubt is looked up, and "can you hear me?" when the line is silent.
+
+### Tablet help for patients who can't read names
+Every tablet has a **colour and a shape** (round, oval, long or capsule), set by the doctor. If the patient says "peru puriyala" (I didn't get the name), "spelling sollunga", or "which tablet is which?", during any call or on the doubt line, the agent describes the tablet ("Glycomet: white, round tablet, morning and night") or spells it letter by letter ("G, L, Y, C, O, M, E, T"). Then it asks its question again.
+
 ### Built for real phone lines
 - **Noise.** An unclear reply gets "please say that again", and two unclear replies switch to keypad: "press 1 if you took it, 2 if not".
 - **Mishearing.** A *taken* heard at low confidence is confirmed out loud before anything is saved.
@@ -42,6 +56,13 @@ flowchart LR
 
 ## Run it
 
+**One command, no keys needed:**
+```bash
+docker compose up --build      # then open http://localhost:3000
+```
+Without keys the app runs on offline rules and the browser's voices, and the top bar shows which keys are not set. To turn on Sarvam voice, the LLM or real calls, copy `.env.example` to `.env`, fill it in, and run the command again.
+
+**Without Docker** (Node 22+):
 ```bash
 npm install
 cp .env.example .env      # add the keys you have (all optional)

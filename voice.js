@@ -1,4 +1,5 @@
-// Natural Tamil / Hindi voice with Sarvam Bulbul, cached on disk so each line is paid for once.
+// Sarvam voice: Bulbul text-to-speech (cached on disk so each line is paid for once) and
+// Saaras speech-to-text for Tamil, Hindi and mixed speech.
 import { createHash } from 'node:crypto';
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -39,4 +40,21 @@ export async function tts(text, lang) {
 // Generate several lines, five at a time (Sarvam allows 60 requests a minute).
 export async function prewarm(texts, lang) {
   for (let i = 0; i < texts.length; i += 5) await Promise.all(texts.slice(i, i + 5).map(t => tts(t, lang)));
+}
+
+// Transcribe one short utterance (under 30 s). Returns { transcript, language }.
+export async function stt(audio, lang, type = 'audio/wav') {
+  const form = new FormData();
+  form.append('file', new Blob([audio], { type }), type === 'audio/wav' ? 'audio.wav' : 'audio.mp3');
+  form.append('model', 'saaras:v4');
+  form.append('language_code', LANG[lang] ?? 'unknown');
+  const r = await fetch('https://api.sarvam.ai/speech-to-text', {
+    method: 'POST',
+    headers: { 'api-subscription-key': process.env.SARVAM_API_KEY },
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!r.ok) throw new Error(`Sarvam STT ${r.status}`);
+  const j = await r.json();
+  return { transcript: String(j.transcript ?? '').trim(), language: j.language_code ?? null };
 }

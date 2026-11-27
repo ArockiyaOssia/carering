@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, llmName } from './llm.js';
-import { tts, prewarm, voiceReady, audioPath } from './voice.js';
+import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, callState, webhook, phoneReady } from './phone.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -18,6 +18,17 @@ const send = (res, status, body, type = 'application/json; charset=utf-8') => {
   res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 };
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+async function readBytes(req, limit) {
+  const chunks = [];
+  let n = 0;
+  for await (const chunk of req) {
+    n += chunk.length;
+    if (n > limit) throw fail(413, 'body too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 async function readBody(req) {
   let raw = '';
@@ -46,7 +57,7 @@ const AI = { '/api/parse': b => parsePlan(String(b.text ?? '').slice(0, 5000)), 
 
 async function route(req, res, url) {
   const { pathname } = url;
-  if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, { voice: voiceReady(), llm: llmName(), phone: phoneReady() });
+  if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, { voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady() });
 
   if (req.method === 'POST' && AI[pathname]) {
     const body = await readJson(req);
@@ -62,6 +73,12 @@ async function route(req, res, url) {
     const { text, lang } = await readJson(req);
     if (!voiceReady() || typeof text !== 'string' || !text || text.length > 800 || !LANGS.includes(lang)) return send(res, 400, { error: 'bad tts request' });
     try { return send(res, 200, { id: await tts(text, lang) }); } catch (e) { console.warn(e.message); return send(res, 502, { error: 'tts_failed' }); }
+  }
+  if (req.method === 'POST' && pathname === '/api/stt') {
+    const lang = url.searchParams.get('lang');
+    if (!voiceReady() || !LANGS.includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
+    const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
+    try { return send(res, 200, await stt(audio, lang)); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/prewarm') {
     const { texts, lang } = await readJson(req);

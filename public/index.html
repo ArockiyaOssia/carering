@@ -98,6 +98,10 @@
 
         <div class="live">
           <div class="live-head"><b>Live call</b> <span id="callTitle" class="sub">No call yet</span></div>
+          <div id="vad" class="vad" hidden title="Voice activity detection: mic level (with echo cancellation and noise suppression) against the adaptive noise threshold">
+            <span class="vad-label">Mic</span><span class="vad-bar"><i id="vadLevel"></i><b id="vadFloor"></b></span><span id="vadState">quiet</span>
+            <label class="toggle"><input type="checkbox" id="bargeIn" checked> Interrupt agent</label>
+          </div>
           <div id="mic" class="mic" hidden><span class="dot"></span><span id="micText">Listening…</span></div>
           <div id="transcript" class="transcript" aria-live="polite"><p class="empty">Approve a prescription, or pick a patient and start a call.</p></div>
           <div class="replies">
