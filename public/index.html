@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CareRing</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo" aria-hidden="true">◉</span> CareRing <small>The doctor speaks. The patient's phone rings.</small></div>
+    <div class="top-right">
+      <span id="voiceStatus" class="pill"></span>
+      <button id="resetBtn" class="ghost">Reset demo</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- 1. Doctor console -->
+    <section class="panel" aria-labelledby="h-doc">
+      <h2 id="h-doc"><span class="step">1</span> Doctor Console <small>Government OPD, Madurai · Dr. Meena</small></h2>
+      <label for="dictation" class="label">Speak the prescription with Wispr Flow (click in the box, hold your Flow key, talk)</label>
+      <textarea id="dictation" rows="5" placeholder="e.g. Saroja, 62. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling."></textarea>
+      <div class="row">
+        <button id="micBtn" class="ghost" title="Fallback if Wispr Flow isn't installed">Browser mic (en-IN)</button>
+        <button id="exampleBtn" class="ghost">Load example</button>
+        <button id="structureBtn" class="primary">Structure prescription</button>
+      </div>
+      <p id="parseNote" class="note" role="status"></p>
+
+      <div id="editor" hidden>
+        <div class="fields">
+          <label>Patient <input id="pName" autocomplete="off"></label>
+          <label>Age <input id="pAge" type="number" min="0" max="120"></label>
+          <label>Phone (+91) <input id="pPhone" inputmode="numeric" maxlength="10" placeholder="10-digit mobile"></label>
+          <label>Language <select id="pLang"><option value="ta">Tamil</option><option value="hi">Hindi</option></select></label>
+          <label>Address as <select id="pGender"><option value="F">Amma / Ji (woman)</option><option value="M">Ayya / Ji (man)</option></select></label>
+          <label>Family contact <input id="fName" placeholder="Name"></label>
+          <label>Family phone <input id="fPhone" inputmode="numeric" maxlength="10"></label>
+        </div>
+        <div id="meds"></div>
+        <label class="label" for="warnings">Warning signs (comma-separated)</label>
+        <input id="warnings">
+        <div class="row">
+          <button id="previewBtn" class="ghost">Play call preview</button>
+          <button id="approveBtn" class="primary">Approve and schedule calls</button>
+        </div>
+        <p id="approveNote" class="note" role="status"></p>
+        <ol id="preview" class="preview"></ol>
+      </div>
+    </section>
+
+    <!-- 2. Patient's phone -->
+    <section class="panel phone-col" aria-labelledby="h-phone">
+      <h2 id="h-phone"><span class="step">2</span> Patient's keypad phone <small>Simulator</small></h2>
+      <div class="row">
+        <label class="inline">Phone of <select id="simPatient"></select></label>
+      </div>
+      <div class="row wrap" id="callButtons"></div>
+      <p id="countdown" class="note"></p>
+
+      <div class="phone">
+        <div class="screen" id="screen">
+          <div id="scrState" class="scr-state">Idle</div>
+          <div id="scrCaller" class="scr-caller"></div>
+          <div id="scrTimer" class="scr-timer"></div>
+        </div>
+        <div class="call-keys">
+          <button id="answerBtn" class="green" disabled aria-label="Answer">Answer</button>
+          <button id="declineBtn" class="red" disabled aria-label="Decline or end">Decline</button>
+        </div>
+        <div class="keypad" id="keypad">
+          <button data-key="1">1</button><button data-key="2">2 <small>abc</small></button><button data-key="3">3 <small>def</small></button>
+          <button data-key="4">4 <small>ghi</small></button><button data-key="5">5 <small>jkl</small></button><button data-key="6">6 <small>mno</small></button>
+          <button data-key="7">7 <small>pqrs</small></button><button data-key="8">8 <small>tuv</small></button><button data-key="9">9 <small>wxyz</small></button>
+          <button data-key="*">*</button><button data-key="0">0</button><button data-key="#">#</button>
+        </div>
+        <button id="missedBtn" class="ghost missed">Give missed call to clinic (doubts)</button>
+      </div>
+    </section>
+
+    <!-- 3. Live call + dashboard -->
+    <section class="panel" aria-labelledby="h-live">
+      <h2 id="h-live"><span class="step">3</span> Live call <small id="callTitle">No call</small></h2>
+      <div id="mic" class="mic" hidden><span class="dot"></span> <span id="micText">Listening…</span></div>
+      <div id="transcript" class="transcript" aria-live="polite"></div>
+      <div id="chips" class="chips"></div>
+      <form id="typedForm" class="row">
+        <input id="typed" placeholder="Or type what the patient says (any language)" autocomplete="off">
+        <button class="ghost">Say</button>
+      </form>
+
+      <h2 class="dash-h"><span class="step">4</span> Clinic Dashboard</h2>
+      <div id="dash"></div>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

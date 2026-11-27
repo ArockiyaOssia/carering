@@ -1,0 +1,55 @@
+// Self-checks for the pure logic in public/core.js. Run: npm test
+import assert from 'node:assert/strict';
+import { parsePrescription, classify, classifyDoubt, teachBack, skeleton, spokenPlan, line, LINE_KEYS } from './public/core.js';
+
+const DICTATION = 'Saroja, 62. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling.';
+const plan = parsePrescription(DICTATION);
+assert.deepEqual(plan.patient, { name: 'Saroja', age: 62 });
+assert.deepEqual(plan.medicines.map(m => m.name), ['Glycomet', 'Telma', 'Atorva']);
+assert.deepEqual(plan.medicines.map(m => m.times), [['morning', 'night'], ['morning'], ['night']]);
+assert.deepEqual(plan.medicines.map(m => m.food), ['after', 'any', 'any']);
+assert.deepEqual(plan.medicines.map(m => m.colour), ['white', 'yellow', 'pink']);
+assert.ok(plan.medicines.every(m => m.days === 90 && m.uncertain.length === 0), JSON.stringify(plan.medicines));
+assert.deepEqual(plan.warnings, ['giddiness', 'leg swelling']);
+
+const ramesh = parsePrescription('Ramesh, 58. Amlodipine 5 OD morning, Glimepiride 1 before breakfast, one month.');
+assert.deepEqual(ramesh.medicines.map(m => [m.times, m.food, m.days]), [[['morning'], 'any', 30], [['morning'], 'before', 30]]);
+
+// Never guess: unknown drug, OD without a time, and no duration are flagged for the doctor.
+const unsure = parsePrescription('Ravi, 40. Xyzzol 20 OD.');
+assert.deepEqual(unsure.medicines[0].uncertain, ['name', 'times', 'days']);
+assert.equal(parsePrescription('Glycomet 500 twice a day after meals for 10 days').medicines[0].days, 10);
+
+// Drug names match across scripts.
+assert.equal(skeleton('கிளைகோமெட்'), skeleton('Glycomet'));
+assert.equal(skeleton('ग्लाइकोमेट'), skeleton('Glycomet'));
+
+// Intents: by meaning, any script.
+for (const t of ['eduthutten', 'Saapten amma', 'எடுத்துட்டேன்மா', 'சாப்பிட்டேன்', 'ले लिया', 'हाँ जी, खा ली', 'aamaa']) assert.equal(classify(t).intent, 'taken', t);
+for (const t of ['innum illa', 'இன்னும் இல்ல', 'अभी नहीं', 'नहीं ली है', 'marandhutten']) assert.equal(classify(t).intent, 'not_taken', t);
+for (const t of ['Amma illa, veliya poirukkanga', 'அம்மா இல்ல', 'वो नहीं है घर पर']) assert.equal(classify(t).intent, 'other_person', t);
+assert.deepEqual([classify('thalai suthuthu').intent, classify('தலை சுத்துது').flag, classify('नेहा, सीने में दर्द है').flag], ['red_flag', 'giddy', 'chest']);
+assert.equal(classify('mmm saa...').intent, 'unknown');
+
+// Teach-back: correct plan passes; one wrong medicine is caught alone; "time first" order works.
+const meds = plan.medicines;
+assert.ok(teachBack(spokenPlan(meds, 'ta'), meds).pass, spokenPlan(meds, 'ta'));
+assert.deepEqual(teachBack(spokenPlan(meds, 'ta', true), meds).wrong, [0]);
+assert.ok(teachBack('kaalaila vellai, manjal; raathiri vellai, pink', meds).pass);
+assert.ok(teachBack('கிளைகோமெட் காலையிலும் ராத்திரியும், மஞ்சள் காலையில, பிங்க் ராத்திரி', meds).pass);
+assert.ok(teachBack(spokenPlan(ramesh.medicines, 'hi'), ramesh.medicines).pass, spokenPlan(ramesh.medicines, 'hi'));
+
+// Doubt line: answer only from the plan, everything else goes to the doctor.
+const refill = classifyDoubt('Manjal maathirai theernthuduchu, thirumba vaanganuma?', meds);
+assert.deepEqual([refill.kind, refill.med.name], ['refill', 'Telma']);
+assert.equal(classifyDoubt('Glycomet niruthalaama?', meds).kind, 'ask_doctor');
+assert.equal(classifyDoubt('pink maathirai eppo?', meds).med.name, 'Atorva');
+assert.equal(classifyDoubt('nenju vali', meds).kind, 'red_flag');
+
+// Every line renders in both languages.
+const p = { name: 'Saroja', lang: 'ta', gender: 'F' };
+for (const lang of ['ta', 'hi']) for (const key of LINE_KEYS) {
+  const l = line(lang, key, { p: { ...p, lang }, med: meds[0], meds, slot: 'morning', flag: 'giddy', warnings: plan.warnings });
+  assert.ok(l.text && l.en && !/undefined/.test(l.text + l.en), `${lang}.${key}: ${l.text}`);
+}
+console.log('all checks passed');

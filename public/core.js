@@ -1,0 +1,387 @@
+// CareRing core: pure functions shared by the browser app, the server and the tests.
+// No DOM and no network here, so everything can be checked with `npm test`.
+
+export const SLOTS = ['morning', 'afternoon', 'night'];
+export const SLOT_TIME = { morning: '8:00 AM', afternoon: '2:00 PM', night: '9:00 PM' };
+
+// Known medicines -> demo seed colour ('' = doctor must set it). Colours vary by
+// brand and pharmacy, so the doctor can always edit them before approving.
+export const FORMULARY = {
+  glycomet: 'white', telma: 'yellow', atorva: 'pink', amlodipine: 'white', glimepiride: 'pink',
+  metformin: '', telmisartan: '', atorvastatin: '', amlong: '', amaryl: '', ecosprin: '',
+  aspirin: '', losar: '', losartan: '', thyronorm: '', pan: '', pantoprazole: '', dolo: '',
+  paracetamol: '', rosuvas: '', istamet: '', janumet: '', galvus: '', gemer: '', cilacar: '',
+  metoprolol: '', clopidogrel: '', insulin: '', azithromycin: '', amoxicillin: '', cetirizine: '',
+};
+
+export const COLOURS = {
+  white: { en: 'white', ta: 'வெள்ளை', hi: 'सफ़ेद', say: ['white', 'vellai', 'வெள்ளை', 'safed', 'सफ़ेद', 'सफेद'] },
+  yellow: { en: 'yellow', ta: 'மஞ்சள்', hi: 'पीली', say: ['yellow', 'manjal', 'மஞ்சள்', 'peeli', 'पीली', 'पीला', 'पीले'] },
+  pink: { en: 'pink', ta: 'பிங்க்', hi: 'गुलाबी', say: ['pink', 'பிங்க்', 'பிங்கு', 'இளஞ்சிவப்பு', 'gulabi', 'गुलाबी'] },
+  red: { en: 'red', ta: 'சிவப்பு', hi: 'लाल', say: ['red', 'sivappu', 'சிவப்பு', 'சிகப்பு', 'laal', 'लाल'] },
+  orange: { en: 'orange', ta: 'ஆரஞ்சு', hi: 'नारंगी', say: ['orange', 'ஆரஞ்சு', 'narangi', 'नारंगी'] },
+  blue: { en: 'blue', ta: 'நீல', hi: 'नीली', say: ['blue', 'neela', 'நீல', 'neeli', 'नीली', 'नीला'] },
+  green: { en: 'green', ta: 'பச்சை', hi: 'हरी', say: ['green', 'pachai', 'பச்சை', 'hari', 'हरी', 'हरा'] },
+  brown: { en: 'brown', ta: 'பழுப்பு', hi: 'भूरी', say: ['brown', 'பழுப்பு', 'bhuri', 'भूरी', 'भूरा'] },
+};
+
+const TIME_WORDS = {
+  morning: ['morning', 'kaalai', 'காலை', 'subah', 'सुबह', 'सवेरे', 'नाश्ते'],
+  afternoon: ['afternoon', 'lunch', 'madhiyam', 'மதியம்', 'மத்தியானம்', 'dopahar', 'दोपहर'],
+  night: ['night', 'bedtime', 'raathiri', 'raatri', 'ராத்திரி', 'ராத்ரி', 'இரவு', 'தூங்க', 'raat', 'रात', 'सोने'],
+};
+
+// ---------- text helpers ----------
+
+export function norm(s) {
+  return ' ' + String(s ?? '').toLowerCase().normalize('NFC')
+    .replace(/[.,!?;:'"()[\]।॥\-–—…]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+}
+
+// Index of `entry` starting at a word boundary in normalised text, or -1.
+// Indic entries match as word prefixes (Tamil/Hindi add suffixes); short Latin words must be whole.
+function findAt(text, entry) {
+  const e = entry.toLowerCase().normalize('NFC');
+  const whole = /^[a-z]{1,4}$/.test(e);
+  let i = text.indexOf(' ' + e);
+  while (i !== -1) {
+    if (!whole || text[i + 1 + e.length] === ' ') return i + 1;
+    i = text.indexOf(' ' + e, i + 1);
+  }
+  return -1;
+}
+
+const TA = {
+  c: { 'க': 'k', 'ங': 'ng', 'ச': 's', 'ஞ': 'nj', 'ட': 't', 'ண': 'n', 'த': 'th', 'ந': 'n', 'ப': 'p', 'ம': 'm', 'ய': 'y', 'ர': 'r', 'ல': 'l', 'வ': 'v', 'ழ': 'zh', 'ள': 'l', 'ற': 'r', 'ன': 'n', 'ஜ': 'j', 'ஷ': 'sh', 'ஸ': 's', 'ஹ': 'h' },
+  v: { 'அ': 'a', 'ஆ': 'aa', 'இ': 'i', 'ஈ': 'ii', 'உ': 'u', 'ஊ': 'uu', 'எ': 'e', 'ஏ': 'ee', 'ஐ': 'ai', 'ஒ': 'o', 'ஓ': 'oo', 'ஔ': 'au' },
+  s: { 'ா': 'aa', 'ி': 'i', 'ீ': 'ii', 'ு': 'u', 'ூ': 'uu', 'ெ': 'e', 'ே': 'ee', 'ை': 'ai', 'ொ': 'o', 'ோ': 'oo', 'ௌ': 'au' },
+};
+const HI = {
+  c: { 'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n', 'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n', 'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n', 'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n', 'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h' },
+  v: { 'अ': 'a', 'आ': 'aa', 'इ': 'i', 'ई': 'ii', 'उ': 'u', 'ऊ': 'uu', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au', 'ऋ': 'ri', 'ं': 'n', 'ँ': 'n', 'ः': 'h' },
+  s: { 'ा': 'aa', 'ि': 'i', 'ी': 'ii', 'ु': 'u', 'ू': 'uu', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ृ': 'ri' },
+};
+
+// Rough Tamil/Devanagari -> Latin, good enough to compare drug names across scripts.
+export function translit(word) {
+  let out = '';
+  const chars = [...String(word).normalize('NFC')];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const map = TA.c[ch] ? TA : HI.c[ch] ? HI : null;
+    if (map) {
+      out += map.c[ch];
+      if (chars[i + 1] === '़') i++; // nukta
+      const next = chars[i + 1];
+      if (map.s[next]) { out += map.s[next]; i++; } else if (next === '்' || next === '्') i++; else out += 'a';
+    } else out += TA.v[ch] ?? HI.v[ch] ?? ch;
+  }
+  return out;
+}
+
+// Consonant skeleton: "Glycomet", "கிளைகோமெட்" and "ग्लाइकोमेट" all become "klkmt".
+export function skeleton(word) {
+  return translit(word).toLowerCase().replace(/ph/g, 'f').replace(/[^a-z]/g, '')
+    .replace(/[gcqk]/g, 'k').replace(/d/g, 't').replace(/b/g, 'p').replace(/w/g, 'v')
+    .replace(/z/g, 'j').replace(/x/g, 'ks').replace(/h/g, '').replace(/[aeiouy]/g, '')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+function nameMatch(a, b) {
+  if (!a || !b) return false;
+  return a === b || (b.length >= 4 && Math.abs(a.length - b.length) <= 1 && lev(a, b) <= 1);
+}
+
+// ---------- prescription parsing (offline fallback; Claude does this when a key is set) ----------
+
+const NUMW = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20, thirty: 30 };
+const DUR_RE = /\b(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty)\s*(day|week|month)s?\b/i;
+const WARN_RE = /\b(?:warn(?:ing)?s?(?:\s+(?:signs?|about|of|for))?|watch\s+(?:out\s+)?for|red\s+flags?|come\s+back\s+if)\b[:\s-]*([\s\S]*)$/i;
+const HEADER_RE = /^\s*(?:patient\s*(?:name)?\s*:?\s*)?([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\s*,?\s*(?:age\s*:?\s*)?(\d{1,3})\s*(?:years?|yrs?|y)?(?:\s*old)?\s*[,.;:-]?/;
+const DRUG_RE = /\b([A-Za-z][A-Za-z-]{2,}(?:\s(?:SR|XR|ER|XL|MR|CR|DS|Plus|Forte))?)\s*(\d+(?:\.\d+)?)\s*(mg|mcg|g|iu|units?)?\b/gi;
+const STOP = new Set(['age', 'aged', 'for', 'take', 'give', 'tab', 'tablet', 'tablets', 'cap', 'capsule', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'times', 'dose', 'and', 'then', 'with', 'after', 'before', 'total', 'till', 'upto', 'about']);
+const HINT = { morning: /\b(morning|breakfast)\b/, afternoon: /\b(afternoon|lunch|noon)\b/, night: /\b(night|bedtime|bed time|dinner|hs|h\.s)\b/ };
+
+const durationOf = m => (/\d/.test(m[1]) ? +m[1] : NUMW[m[1].toLowerCase()]) * { day: 1, week: 7, month: 30 }[m[2].toLowerCase()];
+const cap = s => s[0].toUpperCase() + s.slice(1);
+
+function timesFrom(s) {
+  if (/\b(tds|t\.d\.s|tid|thrice|three times)\b/.test(s)) return [['morning', 'afternoon', 'night'], true];
+  if (/\b(qid|q\.i\.d|four times)\b/.test(s)) return [['morning', 'afternoon', 'night'], false];
+  if (/\b(bd|b\.d|bid|twice|two times)\b/.test(s)) return [['morning', 'night'], true];
+  const hint = SLOTS.filter(k => HINT[k].test(s));
+  return hint.length ? [hint, true] : [[], false]; // "OD" with no time of day: ask, never guess
+}
+
+function foodFrom(s) {
+  if (/\b(before (food|meals?|breakfast|lunch|dinner)|empty stomach|ac)\b/.test(s)) return 'before';
+  if (/\b(after (food|meals?|breakfast|lunch|dinner)|with food|pc)\b/.test(s)) return 'after';
+  return 'any';
+}
+
+export function colourFor(name) {
+  return FORMULARY[String(name).toLowerCase()] || '';
+}
+
+export function parsePrescription(input) {
+  let text = String(input || '').replace(/\s+/g, ' ').trim()
+    .replace(/\b(once|twice|thrice|(?:one|two|three|four|\d)\s+times?)\s+(?:a|per)\s+day\b/gi, '$1 daily');
+  let warnings = [];
+  const w = text.match(WARN_RE);
+  if (w) {
+    warnings = w[1].split(/,|;|\.|\band\b|\bor\b/i).map(s => s.trim()).filter(Boolean);
+    text = text.slice(0, w.index);
+  }
+  const patient = { name: '', age: '' };
+  const h = text.match(HEADER_RE);
+  if (h && !(h[1].toLowerCase() in FORMULARY)) {
+    patient.name = h[1];
+    patient.age = +h[2];
+    text = text.slice(h[0].length);
+  }
+  const found = [];
+  for (const m of text.matchAll(DRUG_RE)) if (!STOP.has(m[1].toLowerCase())) found.push(m);
+
+  let globalDays = 0;
+  const medicines = found.map((m, i) => {
+    const chunk = text.slice(m.index, i + 1 < found.length ? found[i + 1].index : text.length).toLowerCase();
+    const rest = chunk.slice(m[0].length);
+    const [times, sureTimes] = timesFrom(rest);
+    let days = 0;
+    const d = rest.match(DUR_RE);
+    if (d) {
+      const sep = rest.search(/[,.;]/);
+      if (sep !== -1 && sep < d.index) globalDays = durationOf(d); // "..., three months." applies to all
+      else days = durationOf(d);
+    }
+    const raw = m[1].trim();
+    const key = raw.toLowerCase();
+    const uncertain = [];
+    let name = cap(raw);
+    if (!(key in FORMULARY)) {
+      const near = Object.keys(FORMULARY).find(k => skeleton(k) === skeleton(key));
+      if (near) name = cap(near); // a suggestion only: still flagged for the doctor
+      uncertain.push('name');
+    }
+    if (!sureTimes) uncertain.push('times');
+    return { name, strength: `${m[2]} ${m[3] ? m[3].toLowerCase() : 'mg'}`, times, food: foodFrom(rest), days, colour: colourFor(name), uncertain };
+  });
+  for (const m of medicines) {
+    if (!m.days) m.days = globalDays;
+    if (!m.days) m.uncertain.push('days');
+  }
+  return { patient, medicines, warnings };
+}
+
+// ---------- understanding the patient ----------
+
+const RED = {
+  giddy: ['thalai suthu', 'thala suthu', 'thalai sutru', 'mayakkam', 'giddy', 'giddiness', 'dizzy', 'dizziness', 'chakkar', 'தலை சுத்து', 'தலைசுத்து', 'தலை சுற்று', 'தலைசுற்று', 'மயக்கம்', 'चक्कर'],
+  chest: ['nenju vali', 'nenjuvali', 'chest pain', 'seene mein dard', 'chhati mein dard', 'நெஞ்சு வலி', 'நெஞ்சுவலி', 'நெஞ்சு வலிக்', 'सीने में दर्द', 'छाती में दर्द'],
+  breath: ['moochu vaangu', 'moochu thinar', 'breathless', 'short of breath', 'saans phool', 'மூச்சு வாங்கு', 'மூச்சுவாங்கு', 'மூச்சு திணறு', 'மூச்சு முட்டு', 'सांस फूल', 'साँस फूल', 'सांस नहीं', 'साँस नहीं', 'सांस लेने में', 'साँस लेने में'],
+  swelling: ['kaal veekkam', 'veekkam', 'swelling', 'swollen', 'soojan', 'கால் வீக்கம்', 'வீக்கம்', 'வீங்கி', 'सूजन'],
+  faint: ['fainted', 'fainting', 'unconscious', 'behosh', 'மயங்கி', 'बेहोश'],
+};
+export const FLAG_EN = { giddy: 'giddiness', chest: 'chest pain', breath: 'breathlessness', swelling: 'leg swelling', faint: 'fainting' };
+
+const OTHER = ['amma illa', 'ayya illa', 'appa illa', 'avanga illa', 'veliya poi', 'wrong number', 'not at home', 'not here', 'ghar pe nahi', 'ghar par nahi',
+  'அம்மா இல்ல', 'ஐயா இல்ல', 'அப்பா இல்ல', 'அவங்க இல்ல', 'வெளியே போயிருக்காங்க', 'வெளிய போயிருக்காங்க', 'घर पर नहीं', 'घर पे नहीं', 'वो नहीं है', 'वह नहीं है'];
+const TAKEN = ['eduthutten', 'eduthuten', 'eduthen', 'saapten', 'saapitten', 'saaptachu', 'saapitaachu', 'pottutten', 'aamaa', 'aama', 'aamam', 'aachu',
+  'le liya', 'le li', 'kha liya', 'kha li', 'ho gaya', 'haan', 'yes', 'taken', 'took', 'done',
+  'எடுத்துட்டேன்', 'எடுத்துட்டே', 'எடுத்தேன்', 'சாப்டேன்', 'சாப்பிட்டேன்', 'சாப்டாச்சு', 'சாப்பிட்டாச்சு', 'போட்டுட்டேன்', 'போட்டேன்', 'ஆமா', 'ஆச்சு',
+  'ले लिया', 'ले ली', 'खा लिया', 'खा ली', 'हाँ', 'हां', 'हो गया', 'ले चुका', 'ले चुकी', 'ली है'];
+const NOT_TAKEN = ['innum illa', 'innum illai', 'illa', 'illai', 'illey', 'maranthutten', 'marandhutten', 'not yet', 'not taken', 'no', 'nahi', 'nahin', 'abhi nahi', 'nahi li', 'bhool', 'forgot',
+  'இன்னும் இல்ல', 'இல்ல', 'இல்லை', 'மறந்துட்டேன்', 'சாப்பிடல', 'சாப்டல', 'எடுக்கல',
+  'अभी नहीं', 'नहीं ली', 'नहीं', 'नही', 'भूल'];
+
+const ENTRIES = [
+  ...Object.entries(RED).flatMap(([flag, list]) => list.map(e => ['red_flag', e, flag])),
+  ...OTHER.map(e => ['other_person', e]),
+  ...TAKEN.map(e => ['taken', e]),
+  ...NOT_TAKEN.map(e => ['not_taken', e]),
+].sort((a, b) => b[1].length - a[1].length); // longest first: "innum illa" before "illa"
+
+// Intent of a reply, by meaning-lists in Tamil, Hindi and English (any script mix), never exact sentences.
+export function classify(text) {
+  let t = norm(text);
+  const hits = [];
+  for (const [intent, e, flag] of ENTRIES) {
+    let i;
+    while ((i = findAt(t, e)) !== -1) {
+      hits.push({ intent, e, flag });
+      t = t.slice(0, i) + ' '.repeat(e.length) + t.slice(i + e.length);
+    }
+  }
+  const red = hits.find(h => h.intent === 'red_flag');
+  if (red) return { intent: 'red_flag', flag: red.flag, hits };
+  if (hits.some(h => h.intent === 'other_person')) return { intent: 'other_person', hits };
+  const yes = hits.some(h => h.intent === 'taken');
+  const no = hits.some(h => h.intent === 'not_taken');
+  return { intent: yes && !no ? 'taken' : no && !yes ? 'not_taken' : 'unknown', hits };
+}
+
+// Which medicines (by index) are mentioned, by name in any script or by tablet colour.
+export function medMentions(text, meds) {
+  const toks = norm(text).trim().split(' ').filter(Boolean);
+  const skels = meds.map(m => skeleton(m.name));
+  const out = [];
+  toks.forEach((tok, i) => {
+    const s = skeleton(tok);
+    const pair = i + 1 < toks.length ? skeleton(tok + toks[i + 1]) : '';
+    meds.forEach((m, k) => {
+      const byColour = COLOURS[m.colour]?.say.some(w => tok.startsWith(w.toLowerCase().normalize('NFC')));
+      const byName = nameMatch(s, skels[k]) || (pair && nameMatch(pair, skels[k]) && !nameMatch(skeleton(toks[i + 1]), skels[k]));
+      if (byColour || byName) out.push({ i, med: k });
+    });
+  });
+  return out;
+}
+
+// Teach-back: did the patient say, for every medicine, all of its times of day?
+// Handles "white tablet morning and night" and "morning: white and yellow" orders.
+export function teachBack(text, meds) {
+  const toks = norm(text).trim().split(' ').filter(Boolean);
+  const mentions = medMentions(text, meds);
+  const timeAt = new Map();
+  toks.forEach((tok, i) => {
+    for (const slot of SLOTS) if (TIME_WORDS[slot].some(w => tok.startsWith(w.toLowerCase().normalize('NFC')))) timeAt.set(i, slot);
+  });
+  const heard = meds.map(() => new Set());
+  const firstTime = Math.min(...timeAt.keys());
+  const timeFirst = mentions.length > 0 && firstTime < mentions[0].i;
+  let group = [];
+  let lastKind = '';
+  toks.forEach((_, i) => {
+    const here = mentions.filter(m => m.i === i).map(m => m.med);
+    const slot = timeAt.get(i);
+    if (timeFirst) {
+      if (slot) { if (lastKind !== 'time') group = []; group.push(slot); lastKind = 'time'; }
+      if (here.length) { here.forEach(k => group.forEach(s => heard[k].add(s))); lastKind = 'med'; }
+    } else {
+      if (here.length) { if (lastKind !== 'med') group = []; group.push(...here); lastKind = 'med'; }
+      if (slot) { group.forEach(k => heard[k].add(slot)); lastKind = 'time'; }
+    }
+  });
+  const wrong = meds.map((_, k) => k).filter(k => !meds[k].times.every(s => heard[k].has(s)));
+  return { pass: wrong.length === 0, wrong };
+}
+
+const DOUBT = {
+  offplan: ['niruthal', 'nirutha', 'kuraikk', 'maathalaama', 'skip', 'stop', 'reduce', 'double', 'extra', 'instead', 'band kar', 'chhod', 'kam kar', 'marandhutten', 'maranthutten',
+    'நிறுத்த', 'குறைக்க', 'மாத்தலாமா', 'மறந்துட்டேன்', 'बंद', 'छोड़', 'कम कर', 'भूल'],
+  refill: ['theernth', 'theerndh', 'theerthu', 'vaanganum', 'vaanganuma', 'refill', 'finished', 'ran out', 'khatam', 'dobara',
+    'தீர்ந்து', 'தீந்து', 'வாங்கணு', 'வாங்கனு', 'ख़त्म', 'खत्म', 'दोबारा'],
+};
+
+// Rules answer to a doubt-line question (used when Claude is not available).
+export function classifyDoubt(text, meds) {
+  const c = classify(text);
+  if (c.intent === 'red_flag') return { kind: 'red_flag', flag: c.flag, hits: c.hits };
+  const t = norm(text);
+  const has = list => list.some(e => findAt(t, e) !== -1);
+  const idx = [...new Set(medMentions(text, meds).map(m => m.med))];
+  const med = idx.length === 1 ? meds[idx[0]] : meds.length === 1 ? meds[0] : null;
+  if (has(DOUBT.offplan) || !med) return { kind: 'ask_doctor', med };
+  if (has(DOUBT.refill)) return { kind: 'refill', med };
+  return { kind: 'timing', med };
+}
+
+// ---------- what the agent says ----------
+
+const sortSlots = times => SLOTS.filter(s => times.includes(s));
+const TA_UM = { morning: 'காலையும்', afternoon: 'மதியமும்', night: 'ராத்திரியும்' };
+const TA_ONLY = { morning: 'காலையில மட்டும்', afternoon: 'மதியம் மட்டும்', night: 'ராத்திரி மட்டும்' };
+const TA_SLOT = { morning: 'காலை', afternoon: 'மதியம்', night: 'ராத்திரி' };
+const TA_SPOKEN = { morning: 'காலையில', afternoon: 'மதியம்', night: 'ராத்திரி' };
+const HI_SLOT = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
+const TA_FOOD = { after: 'சாப்பிட்ட அப்புறம்', before: 'சாப்பிடுறதுக்கு முன்னாடி', any: '' };
+const HI_FOOD = { after: 'खाने के बाद', before: 'खाने से पहले', any: '' };
+const EN_FOOD = { after: 'after food', before: 'before food', any: '' };
+
+const taTimes = t => { const s = sortSlots(t); return s.length === 1 ? TA_ONLY[s[0]] : s.length === 3 ? 'காலை, மதியம், ராத்திரி மூணு வேளையும்' : s.map(x => TA_UM[x]).join(' '); };
+const hiTimes = t => { const s = sortSlots(t).map(x => HI_SLOT[x]); return s.length === 1 ? `सिर्फ़ ${s[0]}` : `${s.slice(0, -1).join(', ')} और ${s.at(-1)}`; };
+const enTimes = t => { const s = sortSlots(t); return s.length === 1 ? `${s[0]} only` : s.join(' and '); };
+const durParts = days => !days ? null : days % 30 === 0 ? [days / 30, 'month'] : days % 7 === 0 ? [days / 7, 'week'] : [days, 'day'];
+const taDur = days => { const d = durParts(days); return d ? `${d[0]} ${{ month: 'மாசம்', week: 'வாரம்', day: 'நாள்' }[d[1]]}` : 'டாக்டர் சொல்ற வரைக்கும்'; };
+const hiDur = days => { const d = durParts(days); return d ? `${d[0]} ${{ month: 'महीने', week: 'हफ़्ते', day: 'दिन' }[d[1]]} तक` : 'डॉक्टर के कहने तक'; };
+const enDur = days => { const d = durParts(days); return d ? `${d[0]} ${d[1]}${d[0] > 1 ? 's' : ''}` : 'until the doctor says'; };
+
+const WARN = [
+  [/gidd|dizz|vertigo/i, 'தலை சுத்துறது', 'चक्कर'], [/swell|oedema|edema/i, 'கால் வீக்கம்', 'पैरों में सूजन'],
+  [/chest/i, 'நெஞ்சு வலி', 'सीने में दर्द'], [/breath/i, 'மூச்சு வாங்குறது', 'साँस फूलना'], [/sweat/i, 'வியர்வை', 'पसीना'],
+  [/faint|unconscious|syncope/i, 'மயக்கம்', 'बेहोशी'], [/vomit/i, 'வாந்தி', 'उल्टी'], [/headache/i, 'தலைவலி', 'सिरदर्द'],
+  [/bleed/i, 'ரத்தம் வர்றது', 'खून आना'], [/rash|itch/i, 'அரிப்பு', 'खुजली'], [/low sugar|hypo/i, 'சுகர் குறையறது', 'शुगर कम होना'],
+];
+const warnWord = (w, lang) => { const hit = WARN.find(([re]) => re.test(w)); return hit ? hit[lang === 'hi' ? 2 : 1] : w; };
+
+function medText(lang, m) {
+  const col = COLOURS[m.colour];
+  if (lang === 'hi') return `${[m.name, col ? `${col.hi} गोली` : 'गोली', hiTimes(m.times), HI_FOOD[m.food]].filter(Boolean).join(', ')}। ${hiDur(m.days)} लेनी है।`;
+  return `${[m.name, col ? `${col.ta} மாத்திரை` : 'மாத்திரை', taTimes(m.times), TA_FOOD[m.food]].filter(Boolean).join(', ')}. ${taDur(m.days)} சாப்பிடணும்.`;
+}
+const medEn = m => `${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
+
+const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'ஐயா' : 'அம்மா');
+const honourEn = p => (p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'ayya' : 'amma');
+const names = meds => meds.map(m => m.name).join(', ');
+
+const TA_FLAG = { giddy: 'தலை சுத்துதா?', chest: 'நெஞ்சு வலிக்குதா?', breath: 'மூச்சு வாங்குதா?', swelling: 'கால் வீங்கியிருக்கா?', faint: 'மயக்கமா இருக்கா?' };
+const HI_FLAG = { giddy: 'चक्कर आ रहे हैं?', chest: 'सीने में दर्द है?', breath: 'साँस फूल रही है?', swelling: 'पैरों में सूजन है?', faint: 'बेहोशी जैसा लग रहा है?' };
+const EN_FLAG = { giddy: 'Are you feeling giddy?', chest: 'Do you have chest pain?', breath: 'Are you breathless?', swelling: 'Is your leg swollen?', faint: 'Do you feel faint?' };
+
+// Each key: [Tamil, Hindi, English gloss]. ctx = { p, doctor, med, meds, slot, flag, warnings }.
+const TPL = {
+  greet: c => [`வணக்கம் ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன்.`, `नमस्ते ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ।`, `Hello ${c.p.name} ${honourEn(c.p)}, I'm calling from ${c.doctor}'s clinic.`],
+  intro: () => ['உங்க மாத்திரை எப்படி சாப்பிடணும்னு சொல்றேன்.', 'आपकी दवाइयाँ कैसे लेनी हैं, बताती हूँ।', 'Let me explain how to take your tablets.'],
+  med: c => [medText('ta', c.med), medText('hi', c.med), medEn(c.med)],
+  warn: c => [`${c.warnings.map(w => warnWord(w, 'ta')).join(', ')} இருந்தா உடனே ஹாஸ்பிட்டலுக்கு போங்க, இல்லனா 108-க்கு கூப்பிடுங்க.`, `${c.warnings.map(w => warnWord(w, 'hi')).join(', ')} हो तो तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए।`, `If you have ${c.warnings.join(', ')}, go to hospital at once or call 108.`],
+  teachAsk: c => [`இப்போ நீங்க எப்படி சாப்பிடுவீங்கன்னு எனக்கு சொல்லுங்க ${honour(c.p)}.`, 'अब आप बताइए, आप दवाइयाँ कैसे लेंगे?', 'Now tell me how you will take them.'],
+  correct: c => [`ரொம்ப சரி ${honour(c.p)}!`, 'बिल्कुल सही जी!', 'Exactly right!'],
+  fix: () => ['ஒரு சின்ன திருத்தம்.', 'एक बात ठीक कर लीजिए।', 'One small correction.'],
+  tryAgain: () => ['இன்னொரு தடவை சொல்லுங்க.', 'एक बार फिर बताइए।', 'Please tell me once more.'],
+  teachFail: c => [`பரவாயில்ல ${honour(c.p)}, ASHA அக்கா வீட்டுக்கு வந்து சொல்லுவாங்க.`, 'कोई बात नहीं जी, आशा दीदी घर आकर समझा देंगी।', 'No problem, the ASHA worker will visit and explain.'],
+  close: c => [`நன்றி ${honour(c.p)}. மாத்திரை நேரத்துக்கு நான் கூப்பிடுவேன். சந்தேகம்னா இந்த நம்பருக்கு மிஸ்டு கால் குடுங்க.`, 'धन्यवाद जी। दवाई के समय मैं फ़ोन करूँगी। कोई सवाल हो तो इस नंबर पर मिस्ड कॉल दीजिए।', "Thank you. I'll call at each tablet time. For any doubt, give a missed call to this number."],
+  doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} மாத்திரை நேரம்: ${names(c.meds)}. சாப்டீங்களா?`, `${c.p.name} जी, ${HI_SLOT[c.slot]} की दवाई का समय हो गया: ${names(c.meds)}। ले ली?`, `It's your ${c.slot} tablet time: ${names(c.meds)}. Have you taken it?`],
+  doseThanks: c => [`சரி, ${names(c.meds)} சாப்டீங்க. நன்றி ${honour(c.p)}.`, `ठीक है, ${names(c.meds)} ले ली। धन्यवाद जी।`, `Noted, you took ${names(c.meds)}. Thank you.`],
+  doseConfirm: c => [`${names(c.meds)} சாப்டீங்க, சரியா?`, `${names(c.meds)} ले ली, सही?`, `You took ${names(c.meds)}, right?`],
+  doseLater: c => [`சரி ${honour(c.p)}, அரை மணி கழிச்சு கூப்பிடுறேன்.`, 'ठीक है जी, आधे घंटे बाद फिर फ़ोन करूँगी।', "Okay, I'll call again in 30 minutes."],
+  noise: () => ['கொஞ்சம் சத்தம் அதிகமா இருக்கு, திரும்ப சொல்லுங்க.', 'आवाज़ साफ़ नहीं आई, फिर से बोलिए।', "It's a bit noisy, please say that again."],
+  keypad: () => ['சாப்டீங்கன்னா 1, இல்லன்னா 2 அழுத்துங்க.', 'दवाई ले ली हो तो 1 दबाइए, नहीं तो 2।', 'Press 1 if you took it, 2 if not.'],
+  silence: c => [`${honour(c.p)}, கேக்குதா?`, 'जी, आवाज़ आ रही है?', 'Can you hear me?'],
+  otherPerson: c => [`பரவாயில்ல. ${c.p.name} ${honour(c.p)} கிட்ட டாக்டர் கிளினிக்ல இருந்து கூப்டாங்கன்னு சொல்லுங்க. அரை மணி கழிச்சு கூப்பிடுறேன்.`, `कोई बात नहीं। ${c.p.name} जी को बताइए कि डॉक्टर के क्लिनिक से फ़ोन आया था। आधे घंटे बाद फिर करूँगी।`, `No problem. Please tell ${c.p.name} the doctor's clinic called. I'll call back in 30 minutes.`],
+  flagConfirm: c => [TA_FLAG[c.flag], HI_FLAG[c.flag], EN_FLAG[c.flag]],
+  redAction: () => ['உடனே ஹாஸ்பிட்டலுக்கு போங்க, இல்லனா 108-க்கு கூப்பிடுங்க. உங்க வீட்டுக்கும் தகவல் சொல்றேன்.', 'तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए। मैं आपके घरवालों को भी बता रही हूँ।', "Go to hospital now or call 108. I'm informing your family too."],
+  doubtOpen: c => [`சொல்லுங்க ${honour(c.p)}, என்ன சந்தேகம்?`, 'बोलिए जी, क्या सवाल है?', "Tell me, what's your doubt?"],
+  refill: c => [`ஆமா ${honour(c.p)}, ${c.med.name} ${taDur(c.med.days)} சாப்பிடணும். பார்மசில வாங்கிக்கோங்க.`, `हाँ जी, ${c.med.name} ${hiDur(c.med.days)} लेनी है। केमिस्ट से ले लीजिए।`, `Yes, ${c.med.name} is for ${enDur(c.med.days)}. Please buy more at the pharmacy.`],
+  offPlan: c => [`இதை ${c.doctor} கிட்ட கேட்டு சொல்றேன். அதுவரைக்கும் மாத்திரையை நிறுத்தாதீங்க.`, `यह मैं ${c.doctor} से पूछकर बताती हूँ। तब तक दवाई बंद मत कीजिए।`, `I'll ask ${c.doctor} and call you back. Until then, don't stop your tablets.`],
+  bye: c => [`நன்றி ${honour(c.p)}, வணக்கம்.`, 'धन्यवाद जी, नमस्ते।', 'Thank you, goodbye.'],
+};
+export const LINE_KEYS = Object.keys(TPL);
+
+// One agent line in the patient's language plus an English gloss for the screen.
+export function line(lang, key, ctx) {
+  const [ta, hi, en] = TPL[key]({ doctor: 'Dr. Meena', ...ctx });
+  return { text: lang === 'hi' ? hi : ta, en };
+}
+
+// What a patient might say back for the whole plan (demo reply chips and tests).
+// wrongFirst: get the first medicine's times wrong.
+export function spokenPlan(meds, lang, wrongFirst = false) {
+  return meds.map((m, i) => {
+    let times = sortSlots(m.times);
+    if (wrongFirst && i === 0) times = times.length > 1 ? [times[0]] : [SLOTS.find(s => !times.includes(s))];
+    const col = COLOURS[m.colour];
+    const who = col ? (lang === 'hi' ? `${col.hi} गोली` : `${col.ta} மாத்திரை`) : m.name;
+    const when = lang === 'hi' ? times.map(s => HI_SLOT[s]).join(' और ') : times.length === 1 ? TA_SPOKEN[times[0]] : times.map(s => TA_UM[s]).join(' ');
+    return `${who} ${when}`;
+  }).join(', ');
+}
