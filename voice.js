@@ -1,0 +1,42 @@
+// Natural Tamil / Hindi voice with Sarvam Bulbul, cached on disk so each line is paid for once.
+import { createHash } from 'node:crypto';
+import { access, mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts');
+const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
+const SPEAKER = { ta: 'kavitha', hi: 'priya', en: 'priya' }; // bulbul:v3 voices
+const pending = new Map();
+
+export const voiceReady = () => Boolean(process.env.SARVAM_API_KEY);
+export const audioPath = id => (/^[0-9a-f]{24}$/.test(id) ? path.join(DIR, `${id}.mp3`) : null);
+
+// Returns the id of an mp3 in the cache (served at /tts/<id>.mp3), generating it if needed.
+export async function tts(text, lang) {
+  if (!LANG[lang]) throw new Error(`unsupported language ${lang}`);
+  const id = createHash('sha256').update(`bulbul:v3|${SPEAKER[lang]}|${lang}|${text}`).digest('hex').slice(0, 24);
+  const file = audioPath(id);
+  try { await access(file); return id; } catch { /* not cached yet */ }
+  if (!pending.has(id)) {
+    pending.set(id, (async () => {
+      const r = await fetch('https://api.sarvam.ai/text-to-speech', {
+        method: 'POST',
+        headers: { 'api-subscription-key': process.env.SARVAM_API_KEY, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, language_code: LANG[lang], model: 'bulbul:v3', speaker: SPEAKER[lang], pace: 0.95, speech_sample_rate: 24000, output_audio_codec: 'mp3' }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!r.ok) throw new Error(`Sarvam TTS ${r.status}`);
+      const { audios } = await r.json();
+      await mkdir(DIR, { recursive: true });
+      await writeFile(file, Buffer.concat(audios.map(a => Buffer.from(a, 'base64'))));
+    })().finally(() => pending.delete(id)));
+  }
+  await pending.get(id);
+  return id;
+}
+
+// Generate several lines, five at a time (Sarvam allows 60 requests a minute).
+export async function prewarm(texts, lang) {
+  for (let i = 0; i < texts.length; i += 5) await Promise.all(texts.slice(i, i + 5).map(t => tts(t, lang)));
+}

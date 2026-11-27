@@ -1,17 +1,20 @@
-// CareRing browser app: doctor console, keypad-phone simulator, live call and clinic dashboard.
-import { parsePrescription, classify, classifyDoubt, teachBack, line, spokenPlan, colourFor, COLOURS, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+// CareRing browser app: doctor console, keypad-phone simulator (or a real Twilio call), live call and dashboard.
+import { parsePrescription, classify, classifyDoubt, line, spokenPlan, colourFor, COLOURS, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { startCall, step, noAnswer, allLines } from './flows.js';
 
 const DEMO_MIN = 300; // one simulated minute in ms, so a "10-minute" retry takes 3 s on video
 const SPEECH = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
 const LANG_NAME = { ta: 'Tamil', hi: 'Hindi' };
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const EXAMPLE = 'Saroja, 62. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling.';
+const JSON_HEADERS = { 'content-type': 'application/json' };
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const note = (sel, text, kind = '') => { const el = $(sel); el.textContent = text; el.className = `note ${kind}`; };
+const post = (url, body) => fetch(url, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
 
 // ---------- state (kept in this browser only) ----------
 
@@ -38,6 +41,25 @@ function save() {
   renderDash();
 }
 
+// ---------- providers ----------
+
+let cfg = { voice: false, llm: null, phone: false };
+async function loadConfig() {
+  try { cfg = await (await fetch('/api/config')).json(); } catch { /* static hosting: offline mode */ }
+  $('#realCall').disabled = !cfg.phone;
+  renderProviders();
+}
+function renderProviders() {
+  const browserTamil = Boolean(voiceFor('ta'));
+  const chips = [
+    ['Wispr Flow dictation', true],
+    [cfg.voice ? 'Sarvam Bulbul voice' : browserTamil ? 'Browser voice' : 'No Tamil voice: use Edge or add Sarvam', cfg.voice || browserTamil],
+    [cfg.llm ? `${cfg.llm} AI` : 'Offline rules', Boolean(cfg.llm)],
+    [cfg.phone ? 'Twilio real calls' : 'Phone simulator', cfg.phone],
+  ];
+  $('#providers').innerHTML = chips.map(([t, on]) => `<span class="prov ${on ? 'on' : 'off'}">${esc(t)}</span>`).join('');
+}
+
 // ---------- voice: speak and listen ----------
 
 let voices = [];
@@ -45,16 +67,9 @@ function voiceFor(lang) {
   const list = voices.filter(v => v.lang.replace('_', '-').toLowerCase() === SPEECH[lang].toLowerCase());
   return list.find(v => /natural|online/i.test(v.name)) || list.find(v => /google/i.test(v.name)) || list[0] || null;
 }
-function loadVoices() {
-  voices = window.speechSynthesis?.getVoices() ?? [];
-  const missing = ['ta', 'hi'].filter(l => !voiceFor(l)).map(l => LANG_NAME[l]);
-  const el = $('#voiceStatus');
-  el.textContent = missing.length ? `No ${missing.join(' / ')} voice here: lines show as text. Microsoft Edge has both.` : 'Tamil and Hindi voices ready';
-  el.className = `pill ${missing.length ? 'warn' : 'ok'}`;
-}
-if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = loadVoices;
+if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => { voices = speechSynthesis.getVoices(); renderProviders(); };
 
-function speak(text, lang) {
+function speakBrowser(text, lang) {
   return new Promise(resolve => {
     const v = voiceFor(lang);
     if (!v) return setTimeout(resolve, Math.min(7000, 900 + text.length * 45)); // no voice: give time to read
@@ -65,6 +80,30 @@ function speak(text, lang) {
     speechSynthesis.speak(u);
   });
 }
+
+async function speakSarvam(text, lang) {
+  const r = await post('/api/tts', { text, lang });
+  if (!r.ok) throw new Error(`tts ${r.status}`);
+  const { id } = await r.json();
+  await new Promise((resolve, reject) => {
+    const a = new Audio(`/tts/${id}.mp3`);
+    a.onended = resolve;
+    a.onerror = () => reject(new Error('audio failed'));
+    a.play().catch(reject);
+  });
+}
+
+async function speak(text, lang) {
+  $('#screen').classList.add('speaking');
+  try {
+    if (cfg.voice) {
+      try { return await speakSarvam(text, lang); } catch (e) { console.warn('Sarvam voice failed, using browser voice:', e.message); }
+    }
+    await speakBrowser(text, lang);
+  } finally { $('#screen').classList.remove('speaking'); }
+}
+
+const prewarm = (lines, lang) => { if (cfg.voice) post('/api/prewarm', { texts: lines.map(l => l.text), lang }).catch(() => {}); };
 
 function showMic(on, text = '') { $('#mic').hidden = !on; $('#micText').textContent = text; }
 
@@ -82,7 +121,7 @@ function listenReply(lang, { keysOnly = false, timeout = 9000 } = {}) {
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => finish({ type: 'silence' }), SR && !keysOnly ? timeout : timeout + 6000); };
     pendingReply = r => { if (!keysOnly || r.type === 'key') finish(r); };
     arm();
-    showMic(true, keysOnly ? 'Waiting for keypad: 1 or 2' : `Listening (${SPEECH[lang]})…`);
+    showMic(true, keysOnly ? 'Waiting for the keypad: 1 or 2' : `Listening (${SPEECH[lang]})…`);
     if (!SR || keysOnly) return;
     rec = new SR();
     rec.lang = SPEECH[lang]; rec.interimResults = true; rec.maxAlternatives = 1;
@@ -123,14 +162,14 @@ function ringTone() {
 // ---------- phone + transcript ----------
 
 let inCall = false, callTimer;
-function phoneUI(mode, p) {
+function phoneUI(mode, p, label) {
   $('#screen').className = `screen ${mode}`;
-  $('#scrState').textContent = { idle: 'Idle', ringing: 'Incoming call', talking: 'On call', dialing: 'Missed call sent' }[mode];
-  $('#scrCaller').textContent = mode === 'idle' ? (p ? `${p.name}\n+91 ${p.phone}` : '') : `${p.doctor} Clinic\n(CareRing)`;
+  $('#scrState').textContent = label ?? { idle: 'Idle', ringing: 'Incoming call', talking: 'On call', dialing: 'Missed call sent', real: 'Real phone call' }[mode];
+  $('#scrCaller').textContent = !p ? '' : mode === 'idle' ? `${p.name}\n+91 ${p.phone}` : mode === 'real' ? `+91 ${p.phone}` : `${p.doctor} Clinic`;
   $('#answerBtn').disabled = $('#declineBtn').disabled = mode !== 'ringing';
   clearInterval(callTimer);
   $('#scrTimer').textContent = '';
-  if (mode === 'talking') {
+  if (mode === 'talking' || mode === 'real') {
     const t0 = Date.now();
     callTimer = setInterval(() => {
       const s = Math.floor((Date.now() - t0) / 1000);
@@ -178,7 +217,7 @@ function newCall(p, type, title) {
   state.calls.unshift(call);
   state.calls.length = Math.min(state.calls.length, 40);
   $('#transcript').innerHTML = '';
-  $('#callTitle').textContent = `${title} · ${p.name}`;
+  $('#callTitle').textContent = `${title} · ${p.name} (${LANG_NAME[p.lang]})`;
   setChips([]);
   return call;
 }
@@ -187,7 +226,7 @@ function addLine(call, who, text, extra = {}) {
   call.lines.push({ who, text, ...extra });
   const div = document.createElement('div');
   div.className = `bubble ${who}`;
-  const tag = extra.intent ? `<span class="tag ${extra.intent}">${esc(extra.intent.replace('_', ' '))}${extra.conf != null ? ` · ${Math.round(extra.conf * 100)}%` : ''}${extra.via ? ` · ${extra.via}` : ''}</span>` : '';
+  const tag = extra.intent ? `<span class="tag ${esc(extra.intent)}">${esc(extra.intent.replace('_', ' '))}${extra.conf != null ? ` · ${Math.round(extra.conf * 100)}%` : ''}${extra.via ? ` · ${esc(extra.via)}` : ''}</span>` : '';
   div.innerHTML = `${esc(text)}${extra.en ? `<small>${esc(extra.en)}</small>` : ''}${tag}`;
   $('#transcript').append(div);
   div.scrollIntoView({ block: 'nearest' });
@@ -202,21 +241,18 @@ function end(call, outcome) {
   addLine(call, 'system', `Call ended: ${outcome}`);
 }
 
-async function agent(call, p, key, ctx = {}) {
-  const l = line(p.lang, key, { p, doctor: p.doctor, ...ctx });
-  await agentSays(call, p, l.text, l.en);
-}
 async function agentSays(call, p, text, en) {
   addLine(call, 'agent', text, { en });
   await speak(text, p.lang);
 }
+async function sayAll(call, p, items) {
+  for (const l of items) l.system ? addLine(call, 'system', l.system) : await agentSays(call, p, l.text, l.en);
+}
 
-async function hear(call, p, opts = {}) {
-  const r = await listenReply(p.lang, opts);
-  if (r.type === 'speech') {
-    r.c = classify(r.text);
-    addLine(call, 'patient', r.text, { conf: r.conf, intent: opts.label ?? r.c.intent, via: r.via });
-  } else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
+async function hear(call, p, listen = {}) {
+  const r = await listenReply(p.lang, { keysOnly: listen.mode === 'keys', timeout: (listen.timeout ?? 9) * 1000 });
+  if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? classify(r.text).intent, via: r.via });
+  else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
   else addLine(call, 'system', 'Silence');
   return r;
 }
@@ -230,158 +266,60 @@ function setChips(list) {
 }
 const chip = (text, gloss, extra = {}) => ({ text, label: `${text} · ${gloss}`, ...extra });
 const tablet = (m, lang) => (COLOURS[m.colour] ? (lang === 'hi' ? `${COLOURS[m.colour].hi} गोली` : `${COLOURS[m.colour].ta} மாத்திரை`) : m.name);
+const noise = p => ({ text: p.lang === 'hi' ? 'हम्म… ले…' : 'ம்ம்… சா…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' });
 
-const yesNoChips = p => (p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]);
-const doseChips = p => (p.lang === 'hi'
-  ? [chip('हाँ जी, ले ली', 'took it'), chip('खा ली', 'took it'), chip('ले ली', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('अभी नहीं', 'not yet'),
-    chip('वो घर पर नहीं हैं', 'someone else answers'), chip('चक्कर आ रहे हैं', 'feeling giddy', { kind: 'red' }), { text: 'हम्म… ले…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' }]
-  : [chip('எடுத்துட்டேன்', 'took it'), chip('சாப்டேன் மா', 'took it'), chip('எடுத்துட்டேன்', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('இன்னும் இல்ல', 'not yet'),
-    chip(p.gender === 'M' ? 'ஐயா இல்ல, வெளிய போயிருக்காங்க' : 'அம்மா இல்ல, வெளிய போயிருக்காங்க', 'someone else answers'), chip('தலை சுத்துது', 'feeling giddy', { kind: 'red' }),
-    { text: 'ம்ம்… சா…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' }]);
-const teachChips = p => [
-  chip(spokenPlan(p.plan.medicines, p.lang), 'all correct'),
-  chip(spokenPlan(p.plan.medicines, p.lang, true), 'one mistake'),
-  p.lang === 'hi' ? chip('सीने में दर्द है', 'chest pain', { kind: 'red' }) : chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' }),
-];
-function doubtChips(p) {
-  const [m0] = p.plan.medicines;
-  const m1 = p.plan.medicines[1] ?? m0, m2 = p.plan.medicines[2] ?? m0;
-  return p.lang === 'hi'
-    ? [chip(`${tablet(m1, 'hi')} ख़त्म हो गई, दोबारा लेनी है?`, 'ran out, buy again?'), chip(`${tablet(m2, 'hi')} कब लेनी है?`, 'when do I take it?'),
-      chip(`${m0.name} बंद कर दूँ?`, 'can I stop it?'), chip('सीने में दर्द है', 'chest pain', { kind: 'red' })]
-    : [chip(`${tablet(m1, 'ta')} தீர்ந்துடுச்சு, திரும்ப வாங்கணுமா?`, 'ran out, buy again?'), chip(`${tablet(m2, 'ta')} எப்போ சாப்பிடணும்?`, 'when do I take it?'),
-      chip(`${m0.name} நிறுத்தலாமா?`, 'can I stop it?'), chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' })];
-}
+const CHIPS = {
+  yesno: p => (p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]),
+  dose: p => (p.lang === 'hi'
+    ? [chip('हाँ जी, ले ली', 'took it'), chip('ले ली', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('अभी नहीं', 'not yet'),
+      chip('वो घर पर नहीं हैं', 'someone else answers'), chip('चक्कर आ रहे हैं', 'feeling giddy', { kind: 'red' }), noise(p)]
+    : [chip('எடுத்துட்டேன்', 'took it'), chip('எடுத்துட்டேன்', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('இன்னும் இல்ல', 'not yet'),
+      chip(p.gender === 'M' ? 'ஐயா இல்ல, வெளிய போயிருக்காங்க' : 'அம்மா இல்ல, வெளிய போயிருக்காங்க', 'someone else answers'),
+      chip('தலை சுத்துது', 'feeling giddy', { kind: 'red' }), noise(p)]),
+  teach: p => [
+    chip(spokenPlan(p.plan.medicines, p.lang), 'all correct'),
+    chip(spokenPlan(p.plan.medicines, p.lang, true), 'one mistake'),
+    p.lang === 'hi' ? chip('सीने में दर्द है', 'chest pain', { kind: 'red' }) : chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' }),
+  ],
+  doubt: p => {
+    const [m0] = p.plan.medicines;
+    const m1 = p.plan.medicines[1] ?? m0, m2 = p.plan.medicines[2] ?? m0;
+    return p.lang === 'hi'
+      ? [chip(`${tablet(m1, 'hi')} ख़त्म हो गई, दोबारा लेनी है?`, 'ran out, buy again?'), chip(`${tablet(m2, 'hi')} कब लेनी है?`, 'when do I take it?'),
+        chip(`${m0.name} बंद कर दूँ?`, 'can I stop it?'), chip('सीने में दर्द है', 'chest pain', { kind: 'red' })]
+      : [chip(`${tablet(m1, 'ta')} தீர்ந்துடுச்சு, திரும்ப வாங்கணுமா?`, 'ran out, buy again?'), chip(`${tablet(m2, 'ta')} எப்போ சாப்பிடணும்?`, 'when do I take it?'),
+        chip(`${m0.name} நிறுத்தலாமா?`, 'can I stop it?'), chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' })];
+  },
+};
 
-// ---------- the calls ----------
-
-// Red-flag words win over everything. Ask once only if the line was unclear or the
-// sentence also had a "no" in it ("nenju vali illa"); yes, unclear or silence escalates.
-async function confirmFlag(call, p, c, r) {
-  const unsure = (r.conf != null && r.conf < 0.6) || c.hits.some(h => h.intent === 'not_taken');
-  if (!unsure) return true;
-  await agent(call, p, 'flagConfirm', { flag: c.flag });
-  setChips(yesNoChips(p));
-  const a = await hear(call, p, { timeout: 8000 });
-  return !((a.type === 'speech' && a.c.intent === 'not_taken') || a.key === '2');
-}
-
-async function redFlag(call, p, flag, text) {
-  await agent(call, p, 'redAction');
-  const at = Date.now();
-  state.alerts.unshift({ pid: p.id, flag, text, at });
-  state.notes.unshift(
-    { pid: p.id, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[flag]}).`, at },
-    { pid: p.id, kind: 'sms', to: `${p.family.name} (+91 ${p.family.phone})`, text: `CareRing alert: ${p.name} reported ${FLAG_EN[flag]} at ${clock(at)}. Advised hospital or 108. Please check on them now.`, at },
-  );
-  end(call, `RED FLAG: ${FLAG_EN[flag]}`);
-}
-
-async function explainCall(p) {
-  const call = newCall(p, 'explain', 'Explain call');
-  const meds = p.plan.medicines;
-  if (!(await ringWithRetry(p, call))) {
-    p.teach = 'no answer';
-    state.notes.unshift({ pid: p.id, kind: 'asha', to: 'ASHA worker', text: `${p.name} did not answer the explain call twice. Please explain the new prescription on your visit.`, at: Date.now() });
-    return end(call, 'not answered twice: ASHA asked to visit');
-  }
-  await agent(call, p, 'greet');
-  await agent(call, p, 'intro');
-  for (const med of meds) await agent(call, p, 'med', { med });
-  if (p.plan.warnings.length) await agent(call, p, 'warn', { warnings: p.plan.warnings });
-
-  for (let attempt = 0; ; attempt++) {
-    await agent(call, p, attempt ? 'tryAgain' : 'teachAsk');
-    setChips(teachChips(p));
-    let r = await hear(call, p, { label: 'teach-back', timeout: 15000 });
-    if (r.type === 'silence') { await agent(call, p, 'silence'); r = await hear(call, p, { label: 'teach-back', timeout: 15000 }); }
-    if (r.type === 'key') { // any key: repeat the medicines, then ask again
-      for (const med of meds) await agent(call, p, 'med', { med });
-      attempt--;
-      continue;
-    }
-    if (r.type === 'speech') {
-      if (r.c.intent === 'red_flag' && await confirmFlag(call, p, r.c, r)) return redFlag(call, p, r.c.flag, r.text);
-      if (r.c.intent === 'other_person') { await agent(call, p, 'otherPerson'); return end(call, 'someone else answered: call back later'); }
-      const tb = teachBack(r.text, meds);
-      addLine(call, 'system', tb.pass ? 'Teach-back: every tablet and time correct' : `Teach-back: needs correction for ${tb.wrong.map(k => meds[k].name).join(', ')}`);
-      if (tb.pass) { p.teach = 'passed'; await agent(call, p, 'correct'); break; }
-      if (attempt < 2) {
-        await agent(call, p, 'fix');
-        for (const k of tb.wrong) await agent(call, p, 'med', { med: meds[k] }); // correct only what was wrong
-        continue;
-      }
-    }
-    p.teach = 'failed';
-    await agent(call, p, 'teachFail');
-    state.notes.unshift({ pid: p.id, kind: 'asha', to: 'ASHA worker', text: `${p.name} could not repeat the prescription back. Please explain the tablets in person.`, at: Date.now() });
-    break;
-  }
-  await agent(call, p, 'close');
-  end(call, p.teach === 'passed' ? 'understood (teach-back passed)' : 'teach-back failed: ASHA visit');
-}
-
-async function keypadFallback(call, p, ctx) {
-  await agent(call, p, 'keypad', ctx);
-  setChips([]);
-  const r = await hear(call, p, { keysOnly: true, timeout: 10000 });
-  return r.key === '1' ? 'taken' : r.key === '2' ? 'not_taken' : 'unclear';
-}
-
-// Returns 'taken' | 'not_taken' | 'other_person' | 'unclear' | 'no_response' | { flag, text }
-async function askDose(call, p, ctx) {
-  let misses = 0, silences = 0;
-  await agent(call, p, 'doseAsk', ctx);
-  for (;;) {
-    setChips(doseChips(p));
-    const r = await hear(call, p);
-    if (r.type === 'key') {
-      if (r.key === '1') return 'taken';
-      if (r.key === '2') return 'not_taken';
-      await agent(call, p, 'doseAsk', ctx); // 9 or any other key: repeat
-      continue;
-    }
-    if (r.type === 'silence') {
-      if (++silences > 1) return 'no_response';
-      await agent(call, p, 'silence');
-      await agent(call, p, 'doseAsk', ctx);
-      continue;
-    }
-    const c = r.c;
-    if (c.intent === 'red_flag') {
-      if (await confirmFlag(call, p, c, r)) return { flag: c.flag, text: r.text };
-      await agent(call, p, 'doseAsk', ctx);
-      continue;
-    }
-    if (c.intent === 'other_person' || c.intent === 'not_taken') return c.intent;
-    if (c.intent === 'unknown') {
-      if (++misses >= 2) return keypadFallback(call, p, ctx);
-      await agent(call, p, 'noise');
-      continue;
-    }
-    if (r.conf != null && r.conf < 0.6) { // "taken" but the line was unclear: confirm before saving
-      await agent(call, p, 'doseConfirm', ctx);
-      setChips(yesNoChips(p));
-      const a = await hear(call, p);
-      if ((a.type === 'speech' && a.c.intent === 'taken') || a.key === '1') return 'taken';
-      if ((a.type === 'speech' && a.c.intent === 'not_taken') || a.key === '2') return 'not_taken';
-      return keypadFallback(call, p, ctx);
-    }
-    return 'taken';
-  }
-}
+// ---------- calls ----------
 
 function stats(p) {
   const d = state.doses.filter(x => x.pid === p.id);
   const taken = d.filter(x => x.status === 'taken').length;
   let streak = 0;
   for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) streak++;
-  return { total: d.length, taken, adherence: d.length ? Math.round((100 * taken) / d.length) : null, streak };
+  return { doses: d, total: d.length, taken, adherence: d.length ? Math.round((100 * taken) / d.length) : null, streak };
 }
 
-function logDose(p, slot, status) {
-  state.doses.push({ pid: p.id, slot, status, at: Date.now() });
+// Apply what a call decided. Returns true when a dose was missed (may need escalation).
+function applyEffects(p, slot, effects) {
+  const at = Date.now();
+  let missed = false;
+  for (const e of effects) {
+    if (e.kind === 'dose') { state.doses.push({ pid: p.id, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
+    else if (e.kind === 'teach') p.teach = e.status;
+    else if (e.kind === 'asha') state.notes.unshift({ pid: p.id, kind: 'asha', to: 'ASHA worker', text: e.text, at });
+    else if (e.kind === 'alert') {
+      state.alerts.unshift({ pid: p.id, flag: e.flag, text: e.text, at });
+      state.notes.unshift(
+        { pid: p.id, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at },
+        { pid: p.id, kind: 'sms', to: `${p.family.name} (+91 ${p.family.phone})`, text: `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} at ${clock(at)}. Advised hospital or 108. Please check on them now.`, at },
+      );
+    }
+  }
   save();
+  return missed;
 }
 
 async function checkEscalation(p, slot, meds) {
@@ -399,79 +337,119 @@ async function checkEscalation(p, slot, meds) {
   end(call, 'family informed');
 }
 
-async function doseCall(p, slot, retry = false) {
-  const meds = p.plan.medicines.filter(m => m.times.includes(slot));
-  const ctx = { slot, meds };
-  const call = newCall(p, 'dose', `${SLOT_TIME[slot]} dose call${retry ? ' (retry)' : ''}`);
-  if (!(await ringWithRetry(p, call))) {
-    logDose(p, slot, 'missed');
-    end(call, 'missed: no answer twice');
-    return checkEscalation(p, slot, meds);
-  }
-  const out = await askDose(call, p, ctx);
-  if (out === 'taken') {
-    await agent(call, p, 'doseThanks', ctx);
-    logDose(p, slot, 'taken');
-    return end(call, 'taken');
-  }
-  if (out === 'not_taken' || out === 'other_person') {
-    if (retry) {
-      await agent(call, p, 'bye');
-      logDose(p, slot, 'missed');
-      end(call, 'missed: still not taken');
-      return checkEscalation(p, slot, meds);
+function finishCall(call, p, s, out) {
+  const missed = applyEffects(p, s.slot, out.effects);
+  end(call, out.end);
+  const retry = out.effects.find(e => e.kind === 'retry');
+  if (retry) setTimeout(() => enqueue(() => runCall(p, s.type, s.slot, true)), retry.minutes * DEMO_MIN);
+  if (missed) return checkEscalation(p, s.slot, s.meds);
+}
+
+const callTitle = (type, slot, retry) => `${type === 'explain' ? 'Explain call' : `${SLOT_TIME[slot]} dose call`}${retry ? ' (retry)' : ''}`;
+
+// Explain and dose calls: the shared engine in flows.js decides; this loop speaks and listens.
+async function runCall(p, type, slot = null, retry = false) {
+  if ($('#realCall').checked) return runRealCall(p, type, slot, retry);
+  const s = startCall({ type, p, slot, retry });
+  prewarm(allLines(s), p.lang);
+  const call = newCall(p, type, callTitle(type, slot, retry));
+  let out;
+  if (!(await ringWithRetry(p, call))) out = { say: [], ...noAnswer(s) };
+  else {
+    out = step(s, { type: 'start' });
+    for (;;) {
+      await sayAll(call, p, out.say);
+      if (out.end) break;
+      setChips(out.listen.chips ? CHIPS[out.listen.chips](p) : []);
+      out = step(s, await hear(call, p, out.listen));
     }
-    await agent(call, p, out === 'other_person' ? 'otherPerson' : 'doseLater', ctx);
-    end(call, `${out === 'other_person' ? 'someone else answered' : 'not yet'}: calling back in 30 min (demo: ${(30 * DEMO_MIN) / 1000} s)`);
-    setTimeout(() => enqueue(() => doseCall(p, slot, true)), 30 * DEMO_MIN);
-    return;
   }
-  if (out.flag) return redFlag(call, p, out.flag, out.text);
-  await agent(call, p, 'bye');
-  logDose(p, slot, 'unclear');
-  end(call, out === 'no_response' ? 'no response: logged' : 'unclear even on keypad: logged for review');
+  return finishCall(call, p, s, out);
 }
 
-async function answerDoubt(p, question, call) {
-  addLine(call, 'system', 'Checking the approved plan…');
+// Same engine on the server, over a real Twilio call; the browser mirrors the transcript.
+async function runRealCall(p, type, slot, retry) {
+  const call = newCall(p, type, `${callTitle(type, slot, retry)} · real phone`);
+  phoneUI('real', p, 'Dialling real phone');
+  addLine(call, 'system', `Preparing Sarvam audio, then calling +91 ${p.phone} through Twilio…`);
+  let id;
   try {
-    const r = await fetch('/api/doubt', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ patient: { name: p.name, lang: p.lang, gender: p.gender, doctor: p.doctor }, plan: p.plan, question }),
-    });
-    if (!r.ok) throw new Error(r.status);
-    const a = await r.json();
-    return a.kind === 'answered' && a.answer ? { text: a.answer, en: a.answer_english, source: 'Claude' } : null;
-  } catch {
-    const d = classifyDoubt(question, p.plan.medicines);
-    if (d.kind === 'refill') return { ...line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med }), source: 'rules' };
-    if (d.kind === 'timing') return { ...line(p.lang, 'med', { p, med: d.med }), source: 'rules' };
-    return null;
+    const r = await post('/api/realcall', { patient: p, type, slot, retry });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    id = j.id;
+  } catch (e) {
+    return end(call, `real call failed: ${e.message}`);
   }
+  let shown = 0;
+  for (const t0 = Date.now(); Date.now() - t0 < 12 * 60_000;) {
+    await wait(1000);
+    const st = await fetch(`/api/realcall/${id}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (!st) continue;
+    $('#scrState').textContent = st.status;
+    for (const l of st.lines.slice(shown)) addLine(call, l.who, l.text, { en: l.en, intent: l.intent, conf: l.conf, via: l.via });
+    shown = st.lines.length;
+    if (st.end) return finishCall(call, p, startCall({ type, p, slot, retry }), { end: st.end, effects: st.effects });
+  }
+  end(call, 'lost track of the real call');
 }
 
+// Doubt line (simulator): missed call, free call-back, answer only from the plan.
 async function doubtLine(p) {
   const call = newCall(p, 'doubt', 'Doubt line call-back');
   phoneUI('dialing', p);
   addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in 10 s (demo: 3 s)`);
   await wait(3000);
   if (!(await ring(p, call))) return end(call, 'call-back not answered');
-  await agent(call, p, 'doubtOpen');
-  setChips(doubtChips(p));
-  let r = await hear(call, p, { label: 'question', timeout: 15000 });
-  if (r.type !== 'speech') { await agent(call, p, 'silence'); r = await hear(call, p, { label: 'question', timeout: 15000 }); }
-  if (r.type !== 'speech') { await agent(call, p, 'bye'); return end(call, 'no question heard'); }
+  await agentSays(call, p, ...Object.values(line(p.lang, 'doubtOpen', { p, doctor: p.doctor })));
+  setChips(CHIPS.doubt(p));
+  let r = await hear(call, p, { label: 'question', timeout: 15 });
+  if (r.type !== 'speech') {
+    await agentSays(call, p, ...Object.values(line(p.lang, 'silence', { p })));
+    r = await hear(call, p, { label: 'question', timeout: 15 });
+  }
+  const say = key => agentSays(call, p, ...Object.values(line(p.lang, key, { p, doctor: p.doctor })));
+  if (r.type !== 'speech') { await say('bye'); return end(call, 'no question heard'); }
   setChips([]);
-  if (r.c.intent === 'red_flag' && await confirmFlag(call, p, r.c, r)) return redFlag(call, p, r.c.flag, r.text);
-  const ans = await answerDoubt(p, r.text, call);
+  const c = classify(r.text);
+  if (c.intent === 'red_flag') {
+    const unsure = (r.conf != null && r.conf < 0.6) || c.hits.some(h => h.intent === 'not_taken');
+    let yes = true;
+    if (unsure) {
+      await agentSays(call, p, ...Object.values(line(p.lang, 'flagConfirm', { flag: c.flag })));
+      setChips(CHIPS.yesno(p));
+      const a = await hear(call, p, { timeout: 8 });
+      yes = !((a.type === 'speech' && classify(a.text).intent === 'not_taken') || a.key === '2');
+    }
+    if (yes) {
+      await say('redAction');
+      applyEffects(p, null, [{ kind: 'alert', flag: c.flag, text: r.text }]);
+      return end(call, `RED FLAG: ${FLAG_EN[c.flag]}`);
+    }
+  }
+  addLine(call, 'system', 'Checking the approved plan…');
+  const ans = await answerDoubt(p, r.text);
   if (ans) await agentSays(call, p, ans.text, ans.en);
   else {
-    await agent(call, p, 'offPlan');
+    await say('offPlan');
     state.tickets.unshift({ pid: p.id, question: r.text, at: Date.now(), status: 'open' });
   }
-  await agent(call, p, 'bye');
+  await say('bye');
   end(call, ans ? `answered from the plan (${ans.source})` : 'sent to the doctor as a doubt ticket');
+}
+
+async function answerDoubt(p, question) {
+  try {
+    const r = await post('/api/doubt', { patient: { name: p.name, lang: p.lang, gender: p.gender, doctor: p.doctor }, plan: p.plan, question });
+    if (!r.ok) throw new Error(r.status);
+    const a = await r.json();
+    return a.kind === 'answered' && a.answer ? { text: a.answer, en: a.answer_english, source: a.source } : null;
+  } catch {
+    const d = classifyDoubt(question, p.plan.medicines);
+    if (d.kind === 'refill') return { ...line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med }), source: 'rules' };
+    if (d.kind === 'timing') return { ...line(p.lang, 'med', { p, med: d.med }), source: 'rules' };
+    return null;
+  }
 }
 
 // ---------- doctor console ----------
@@ -496,19 +474,20 @@ function updateApprove() {
   note('#approveNote', pr.length ? `Check before approving: ${pr.join('; ')}.` : 'Ready. The explain call rings 30 seconds after you approve.', pr.length ? 'warn' : 'ok');
 }
 
+const TIME_LABEL = { morning: 'Morning', afternoon: 'Afternoon', night: 'Night' };
 function renderMeds() {
   $('#meds').innerHTML = draft.medicines.map((m, i) => {
     const u = f => (m.uncertain.includes(f) || (f === 'times' && !m.times.length) ? ' unsure' : '');
     return `<div class="med" data-i="${i}">
+      <span class="pill" style="${COLOURS[m.colour] ? `background:${m.colour}` : ''}" title="${esc(m.colour || 'colour not set')} tablet"></span>
       <div class="med-row">
         <input class="name${u('name')}" data-f="name" value="${esc(m.name)}" placeholder="Medicine" aria-label="Medicine name">
         <input class="strength${u('strength')}" data-f="strength" value="${esc(m.strength)}" aria-label="Strength">
         <select data-f="colour" aria-label="Tablet colour"><option value="">colour?</option>${Object.keys(COLOURS).map(c => `<option ${c === m.colour ? 'selected' : ''}>${c}</option>`).join('')}</select>
-        <span class="swatch" style="background:${COLOURS[m.colour] ? m.colour : 'transparent'}"></span>
         <button type="button" class="tiny ghost" data-del="${i}" aria-label="Remove ${esc(m.name)}">Remove</button>
       </div>
       <div class="med-row">
-        <span class="times${u('times')}">${SLOTS.map(s => `<label><input type="checkbox" data-slot="${s}" ${m.times.includes(s) ? 'checked' : ''}> ${s}</label>`).join('')}</span>
+        <span class="times${u('times')}">${SLOTS.map(s => `<label><input type="checkbox" data-slot="${s}" ${m.times.includes(s) ? 'checked' : ''}>${TIME_LABEL[s]}</label>`).join('')}</span>
         <select data-f="food" class="${u('food')}" aria-label="Food">${['after', 'before', 'any'].map(f => `<option value="${f}" ${f === m.food ? 'selected' : ''}>${f === 'any' ? 'any time' : `${f} food`}</option>`).join('')}</select>
         <label class="days${u('days')}"><input type="number" min="1" data-f="days" value="${m.days || ''}" aria-label="Days"> days</label>
         ${m.uncertain.length ? `<button type="button" class="tiny" data-ok="${i}">Looks right</button>` : ''}
@@ -553,12 +532,13 @@ $('#exampleBtn').onclick = () => { $('#dictation').value = EXAMPLE; $('#dictatio
 $('#structureBtn').onclick = async () => {
   const text = $('#dictation').value.trim();
   if (!text) return note('#parseNote', 'Dictate or type a prescription first.', 'warn');
-  note('#parseNote', 'Structuring the prescription…');
-  let plan, source = 'Claude';
+  note('#parseNote', cfg.llm ? `Structuring with ${cfg.llm}…` : 'Structuring…');
+  let plan, source;
   try {
-    const r = await fetch('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+    const r = await post('/api/parse', { text });
     if (!r.ok) throw new Error(r.status);
     plan = await r.json();
+    source = plan.source;
   } catch {
     plan = parsePrescription(text);
     source = 'offline rules';
@@ -605,12 +585,13 @@ $('#approveBtn').onclick = () => {
   save();
   $('#simPatient').value = p.id;
   renderSim();
+  prewarm(allLines(startCall({ type: 'explain', p })), p.lang);
   clearInterval(countdownTimer);
   let left = 30;
-  const go = () => { clearInterval(countdownTimer); $('#countdown').textContent = ''; enqueue(() => explainCall(p)); };
+  const go = () => { clearInterval(countdownTimer); $('#countdown').textContent = ''; enqueue(() => runCall(p, 'explain')); };
   const tick = () => {
     if (left <= 0) return go();
-    $('#countdown').innerHTML = `Approved. Explain call to ${esc(p.name)} in ${left--} s <button type="button" class="tiny primary" id="runNow">Run call now</button>`;
+    $('#countdown').innerHTML = `Approved. Explain call to ${esc(p.name)} in ${left--} s <button type="button" class="tiny primary" id="runNow">Call now</button>`;
     $('#runNow').onclick = go;
   };
   tick();
@@ -627,7 +608,7 @@ $('#micBtn').onclick = () => {
   dictRec.onresult = e => {
     for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) box.value = `${box.value} ${e.results[i][0].transcript}`.trim();
   };
-  dictRec.onend = () => { dictRec = null; $('#micBtn').textContent = 'Browser mic (en-IN)'; };
+  dictRec.onend = () => { dictRec = null; $('#micBtn').textContent = 'Browser mic'; };
   dictRec.start();
   $('#micBtn').textContent = 'Stop mic';
 };
@@ -642,14 +623,13 @@ function renderSim() {
   if (!p) return;
   const slots = SLOTS.filter(s => p.plan.medicines.some(m => m.times.includes(s)));
   $('#callButtons').innerHTML = '<button type="button" class="ghost" data-call="explain">Explain call</button>' +
-    slots.map(s => `<button type="button" class="ghost" data-call="dose" data-slot="${s}">${SLOT_TIME[s]} dose call</button>`).join('');
+    slots.map(s => `<button type="button" class="ghost" data-call="dose" data-slot="${s}">${SLOT_TIME[s]} dose</button>`).join('');
   if (!inCall) phoneUI('idle', p);
 }
 $('#simPatient').onchange = renderSim;
 $('#callButtons').onclick = e => {
   const b = e.target.closest('[data-call]'), p = patient($('#simPatient').value);
-  if (!b || !p) return;
-  enqueue(() => (b.dataset.call === 'explain' ? explainCall(p) : doseCall(p, b.dataset.slot)));
+  if (b && p) enqueue(() => runCall(p, b.dataset.call, b.dataset.slot ?? null));
 };
 $('#missedBtn').onclick = () => { const p = patient($('#simPatient').value); if (p) enqueue(() => doubtLine(p)); };
 $('#keypad').onclick = e => { const b = e.target.closest('[data-key]'); if (b) pendingReply?.({ type: 'key', key: b.dataset.key }); };
@@ -670,21 +650,36 @@ $('#resetBtn').onclick = () => { try { localStorage.removeItem(STORE); } catch {
 
 // ---------- dashboard ----------
 
+const DOSE_ICON = { taken: '✓', missed: '✕', unclear: '?' };
 function renderDash() {
   const name = id => esc(patient(id)?.name ?? '?');
+  const all = state.doses, taken = all.filter(d => d.status === 'taken').length;
+  const openTickets = state.tickets.filter(t => t.status === 'open').length;
+  const kpi = (label, value, sub, alerting = false) => `<div class="kpi${alerting ? ' alerting' : ''}"><span class="kpi-label">${label}</span><span class="kpi-value">${value}</span><span class="kpi-sub">${sub}</span></div>`;
   const rows = state.patients.map(p => {
     const s = stats(p);
-    return `<tr><td><b>${esc(p.name)}</b> <small>${LANG_NAME[p.lang]}${p.age ? `, ${p.age}` : ''}</small></td>
-      <td>${s.adherence == null ? '–' : `${s.adherence}%`} <small>${s.taken}/${s.total}</small></td>
-      <td class="${s.streak >= 2 ? 'bad' : ''}">${s.streak}</td><td><span class="tag ${p.teach.replace(' ', '_')}">${esc(p.teach)}</span></td></tr>`;
+    const strip = s.doses.slice(-10).map(d => `<span class="dose ${d.status}" title="${esc(SLOT_TIME[d.slot] ?? '')} dose: ${d.status}, ${clock(d.at)}">${DOSE_ICON[d.status]}</span>`).join('') || '<small>no doses yet</small>';
+    return `<tr><td><b>${esc(p.name)}</b><br><small>${LANG_NAME[p.lang]}${p.age ? `, ${p.age}` : ''}</small></td>
+      <td><span class="tag ${esc(p.teach.replace(' ', '_'))}">${esc(p.teach)}</span></td>
+      <td><div class="strip">${strip}</div></td>
+      <td class="num">${s.adherence == null ? '–' : `${s.adherence}%`}</td>
+      <td class="num ${s.streak >= 2 ? 'bad' : ''}">${s.streak}</td></tr>`;
   }).join('');
   const alerts = state.alerts.map(a => `<li class="alert"><b>${name(a.pid)}</b>: ${esc(FLAG_EN[a.flag])} <small>${clock(a.at)} · said "${esc(a.text)}"</small></li>`).join('') || '<li class="empty">No red flags</li>';
   const tickets = state.tickets.map((t, i) => `<li><b>${name(t.pid)}</b>: "${esc(t.question)}" <small>${clock(t.at)}</small> ${t.status === 'open' ? `<button type="button" class="tiny" data-resolve="${i}">Mark answered</button>` : '<span class="tag passed">answered</span>'}</li>`).join('') || '<li class="empty">No doubts waiting</li>';
   const notes = state.notes.slice(0, 8).map(n => `<li><span class="tag ${n.kind}">${n.kind.toUpperCase()}</span> to ${esc(n.to)}: ${esc(n.text)} <small>${clock(n.at)}</small></li>`).join('') || '<li class="empty">Nothing sent yet</li>';
   const calls = state.calls.slice(0, 8).map(c => `<details><summary>${clock(c.at)} · ${name(c.pid)} · ${esc(c.title)} · <b>${esc(c.outcome)}</b></summary>
-    ${c.lines.map(l => `<div class="logline ${l.who}">${esc(l.text)}${l.intent ? ` <span class="tag ${l.intent}">${esc(l.intent)}</span>` : ''}</div>`).join('')}</details>`).join('') || '<p class="empty">No calls yet</p>';
+    ${c.lines.map(l => `<div class="logline ${l.who}">${esc(l.text)}${l.intent ? ` <span class="tag ${esc(l.intent)}">${esc(l.intent)}</span>` : ''}</div>`).join('')}</details>`).join('') || '<p class="empty">No calls yet</p>';
   $('#dash').innerHTML = `
-    <table class="stats"><thead><tr><th>Patient</th><th>Adherence</th><th>Missed in a row</th><th>Teach-back</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="kpis">
+      ${kpi('Adherence', all.length ? `${Math.round((100 * taken) / all.length)}%` : '–', `${taken} of ${all.length} doses confirmed`)}
+      ${kpi('Patients on CareRing', state.patients.length, `${state.patients.filter(p => p.teach === 'passed').length} passed teach-back`)}
+      ${kpi('Red alerts', state.alerts.length, state.alerts.length ? 'family and ASHA informed' : 'none today', state.alerts.length > 0)}
+      ${kpi('Doubts for doctor', openTickets, 'outside the approved plan', openTickets > 0)}
+    </div>
+    <h3>Patients</h3>
+    <table class="patients"><thead><tr><th>Patient</th><th>Teach-back</th><th>Last doses</th><th>Adherence</th><th>Missed in a row</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="legend"><span><span class="dose taken">✓</span> taken</span><span><span class="dose missed">✕</span> missed</span><span><span class="dose unclear">?</span> unclear</span></div>
     <h3>Red alerts</h3><ul class="list">${alerts}</ul>
     <h3>Doubts for the doctor</h3><ul class="list">${tickets}</ul>
     <h3>Family and ASHA notifications</h3><ul class="list">${notes}</ul>
@@ -695,6 +690,7 @@ $('#dash').onclick = e => {
   if (b) { state.tickets[b.dataset.resolve].status = 'answered'; save(); }
 };
 
-loadVoices();
+voices = window.speechSynthesis?.getVoices() ?? [];
 renderSim();
 renderDash();
+loadConfig();

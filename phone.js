@@ -1,0 +1,101 @@
+// Real outbound calls with Twilio: the same call engine as the simulator, spoken with Sarvam audio.
+// The patient answers by voice or keypad (1 = taken, 2 = not yet, 9 = repeat).
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { startCall, step, allLines, noAnswer } from './public/flows.js';
+import { classify } from './public/core.js';
+import { tts, prewarm } from './voice.js';
+
+const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
+const sessions = new Map(); // shortcut: in memory, lost on restart; fine for a demo server
+const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWILIO_AUTH_TOKEN, from: process.env.TWILIO_FROM });
+
+export const phoneReady = () => { const e = env(); return Boolean(e.sid && e.token && e.from && process.env.SARVAM_API_KEY); };
+
+// X-Twilio-Signature: HMAC-SHA1 of the full URL plus sorted POST params, base64, keyed by the auth token.
+export function signatureOk(url, params, signature, token = env().token) {
+  const data = url + Object.keys(params).sort().map(k => k + params[k]).join('');
+  const expected = Buffer.from(createHmac('sha1', token).update(data, 'utf8').digest('base64'));
+  const given = Buffer.from(String(signature ?? ''));
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
+const xml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+async function twiml(session, out) {
+  const { s, base, id } = session;
+  let body = '';
+  for (const l of out.say) {
+    if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
+    session.lines.push({ who: 'agent', text: l.text, en: l.en });
+    try { body += `<Play>${xml(`${base}/tts/${await tts(l.text, s.p.lang)}.mp3`)}</Play>`; } catch { body += `<Say>${xml(l.en)}</Say>`; }
+  }
+  session.effects.push(...out.effects);
+  if (out.end) {
+    session.end = out.end;
+    body += '<Hangup/>';
+  } else {
+    const keys = out.listen.mode === 'keys';
+    body += `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ' speechTimeout="auto"'} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}"/>`;
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
+}
+
+export async function placeCall(base, { p, type, slot, retry }) {
+  const { sid, token, from } = env();
+  const id = randomUUID();
+  const s = startCall({ type, p, slot, retry });
+  const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio' };
+  sessions.set(id, session);
+  // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
+  await prewarm(allLines(s).map(l => l.text), p.lang);
+  const body = new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}`, Timeout: '30' });
+  for (const ev of ['initiated', 'ringing', 'answered', 'completed']) body.append('StatusCallbackEvent', ev);
+  const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+    method: 'POST',
+    headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` },
+    body,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    sessions.delete(id);
+    throw Object.assign(new Error(j.message || `Twilio ${r.status}`), { status: 502 });
+  }
+  session.status = 'dialing';
+  return id;
+}
+
+export function callState(id) {
+  const x = sessions.get(id);
+  return x && { status: x.status, lines: x.lines, effects: x.end ? x.effects : [], end: x.end };
+}
+
+// Twilio webhooks. Returns [status, contentType, body].
+export async function webhook(route, id, url, params, signature) {
+  const session = sessions.get(id);
+  if (!session) return [404, 'text/plain', 'unknown call'];
+  if (!signatureOk(session.base + url, params, signature)) return [403, 'text/plain', 'bad signature'];
+  const { s } = session;
+  if (route === 'voice') {
+    session.status = 'in call';
+    return [200, 'text/xml', await twiml(session, step(s, { type: 'start' }))];
+  }
+  if (route === 'gather') {
+    const input = params.Digits ? { type: 'key', key: params.Digits }
+      : params.SpeechResult ? { type: 'speech', text: params.SpeechResult, conf: params.Confidence ? Number(params.Confidence) : null }
+        : { type: 'silence' };
+    if (input.type === 'speech') session.lines.push({ who: 'patient', text: input.text, conf: input.conf, intent: classify(input.text).intent, via: 'phone' });
+    else session.lines.push(input.type === 'key' ? { who: 'patient', text: `Pressed ${input.key}`, intent: 'keypad' } : { who: 'system', text: 'Silence' });
+    return [200, 'text/xml', await twiml(session, step(s, input))];
+  }
+  // status callback
+  const st = params.CallStatus;
+  session.status = st;
+  if (!session.end && ['busy', 'no-answer', 'failed', 'canceled'].includes(st)) {
+    const na = noAnswer(s);
+    session.lines.push({ who: 'system', text: `Not answered (${st})` });
+    session.effects.push(...na.effects);
+    session.end = `not answered (${st})`;
+  } else if (!session.end && st === 'completed') session.end = 'patient hung up';
+  return [200, 'text/xml', '<Response/>'];
+}

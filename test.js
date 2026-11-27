@@ -1,6 +1,7 @@
 // Self-checks for the pure logic in public/core.js. Run: npm test
 import assert from 'node:assert/strict';
 import { parsePrescription, classify, classifyDoubt, teachBack, skeleton, spokenPlan, line, LINE_KEYS } from './public/core.js';
+import { startCall, step, allLines } from './public/flows.js';
 
 const DICTATION = 'Saroja, 62. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling.';
 const plan = parsePrescription(DICTATION);
@@ -52,4 +53,47 @@ for (const lang of ['ta', 'hi']) for (const key of LINE_KEYS) {
   const l = line(lang, key, { p: { ...p, lang }, med: meds[0], meds, slot: 'morning', flag: 'giddy', warnings: plan.warnings });
   assert.ok(l.text && l.en && !/undefined/.test(l.text + l.en), `${lang}.${key}: ${l.text}`);
 }
+// Whole conversations through the shared call engine.
+const saroja = { name: 'Saroja', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', plan: { medicines: meds, warnings: plan.warnings } };
+const sp = (text, conf = null) => ({ type: 'speech', text, conf });
+const run = (s, inputs) => inputs.reduce((_, i) => step(s, i), step(s, { type: 'start' }));
+const dose = (extra = {}) => startCall({ type: 'dose', p: saroja, slot: 'morning', ...extra });
+
+let call = dose();
+let out = run(call, [sp('ம்ம் சா', 0.3), sp('எடுத்துட்டேன்', 0.45), sp('ஆமா')]); // noise, unsure "taken", confirmed
+assert.deepEqual([out.end, out.effects], ['taken', [{ kind: 'dose', status: 'taken' }]]);
+call = dose();
+out = run(call, [sp('hmm'), sp('???')]);
+assert.equal(out.listen.mode, 'keys'); // two unclear replies: keypad
+out = step(call, { type: 'key', key: '2' });
+assert.ok(out.effects.some(e => e.kind === 'retry'));
+call = dose();
+run(call, [sp('nenju vali illa')]);
+assert.equal(call.phase, 'flagConfirm'); // negated red flag: ask, don't alarm
+step(call, sp('இல்ல'));
+assert.equal(call.phase, 'dose');
+assert.match(run(dose(), [sp('thalai suthuthu')]).end, /RED FLAG/);
+assert.deepEqual(run(dose({ retry: true }), [sp('innum illa')]).effects, [{ kind: 'dose', status: 'missed' }]);
+
+call = startCall({ type: 'explain', p: saroja });
+out = step(call, { type: 'start' });
+assert.equal(out.say.length, 2 + meds.length + 1 + 1); // greet, intro, tablets, warning, teach-back ask
+out = step(call, sp(spokenPlan(meds, 'ta', true)));
+assert.ok(out.say.some(l => l.text?.startsWith('Glycomet')) && !out.say.some(l => l.text?.startsWith('Telma')));
+assert.equal(step(call, sp(spokenPlan(meds, 'ta'))).end, 'understood (teach-back passed)');
+assert.equal(run(startCall({ type: 'explain', p: saroja }), [{ type: 'silence' }, { type: 'silence' }]).end, 'teach-back failed: ASHA visit');
+for (const type of ['explain', 'dose']) for (const l of allLines(startCall({ type, p: saroja, slot: 'morning' }))) assert.ok(l.text && !/undefined/.test(l.text), l.text);
+
 console.log('all checks passed');
+
+// Twilio signature check against the documented test vector.
+const { signatureOk } = await import('./phone.js');
+const tw = { CallSid: 'CA1234567890ABCDE', Caller: '+14158675310', Digits: '1234', From: '+14158675310', To: '+18005551212' };
+assert.ok(signatureOk('https://example.com/myapp.php?foo=1&bar=2', tw, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
+assert.ok(!signatureOk('https://example.com/myapp.php?foo=1&bar=2', { ...tw, Digits: '9' }, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
+
+// LLM output is untrusted: cleanPlan keeps only valid fields.
+const { cleanPlan } = await import('./llm.js');
+const cp = cleanPlan({ patient_name: 'Saroja', age: 62, medicines: [{ name: 'Glycomet', strength: '500 mg', times: ['morning', 'noon'], food: 'later', days: null, uncertain: ['bogus'] }, { name: '' }], warnings: ['giddiness'] });
+assert.deepEqual(cp.medicines, [{ name: 'Glycomet', strength: '500 mg', times: ['morning'], food: 'any', days: 0, uncertain: ['days'] }]);
+console.log('server checks passed');
