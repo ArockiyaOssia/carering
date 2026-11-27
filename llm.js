@@ -1,13 +1,26 @@
 // LLM: structure the doctor's dictation, and answer a patient's doubt from the plan.
-// Uses Claude when ANTHROPIC_API_KEY is set, else Sarvam-105B when SARVAM_API_KEY is set.
+// Claude when ANTHROPIC_API_KEY is set; otherwise free OpenAI-compatible providers in order
+// (Groq, Cerebras, Gemini, OpenRouter, Sarvam), rotating through numbered keys on rate limits.
 // Callers fall back to the offline rules in public/core.js when these throw.
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 
 const CLAUDE_MODEL = 'claude-opus-5-5';
-const SARVAM_MODEL = 'sarvam-105b';
-export const llmName = () => (process.env.ANTHROPIC_API_KEY ? 'Claude' : process.env.SARVAM_API_KEY ? 'Sarvam-105B' : null);
+const PROVIDERS = {
+  groq: { name: 'Groq gpt-oss-120b', env: 'GROQ_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', effort: true },
+  cerebras: { name: 'Cerebras gpt-oss-120b', env: 'CEREBRAS_KEY', url: 'https://api.cerebras.ai/v1/chat/completions', model: 'gpt-oss-120b', effort: true },
+  gemini: { name: 'Gemini Flash-Lite', env: 'GOOGLE_KEY', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-flash-lite-latest' },
+  openrouter: { name: 'OpenRouter Gemma', env: 'OPENROUTER_KEY', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'google/gemma-4-31b-it:free' },
+  sarvam: { name: 'Sarvam-105B', env: 'SARVAM_API_KEY', url: 'https://api.sarvam.ai/v1/chat/completions', model: 'sarvam-105b' },
+};
+// English extraction wants speed; spoken Tamil/Hindi answers want the strongest Indic writer first.
+const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['gemini', 'groq', 'cerebras', 'sarvam', 'openrouter'] };
+
+// GROQ_KEY, GROQ_KEY_2, GROQ_KEY_3 ... (any numbered suffix)
+const keysFor = env => Object.keys(process.env).filter(k => k === env || new RegExp(`^${env}_\\d+$`).test(k)).sort().map(k => process.env[k]).filter(Boolean);
+const available = task => ORDER[task].filter(id => keysFor(PROVIDERS[id].env).length);
+export const llmName = () => (process.env.ANTHROPIC_API_KEY ? 'Claude' : PROVIDERS[available('parse')[0]]?.name ?? null);
 
 let client;
 const claude = () => (client ??= new Anthropic({ timeout: 20_000, maxRetries: 1 }));
@@ -50,25 +63,53 @@ function doubtSystem(patient, plan) {
 Answer using ONLY the approved prescription plan below.
 kind "answered" only when the plan itself answers the question: which tablet is which (by name or colour), when to take it, before or after food, for how long, or whether to buy more of a listed medicine.
 Anything else is kind "ask_doctor" with an empty answer: stopping, skipping, changing or doubling a dose, a missed dose, side effects, symptoms, other medicines, diet. Never give medical advice beyond the plan.
+Example: the plan has Telma (yellow tablet) for 90 days and the patient says the yellow tablet ran out and asks whether to buy it again: that is answered (yes, Telma is for 3 months, buy it at the pharmacy).
 Write answer as spoken, colloquial ${lang} in ${lang} script, keeping medicine names in English letters: at most two sentences of under 15 words each, addressing the patient as ${honour}. Put an English translation in answer_english.
 
 Approved plan (JSON): ${JSON.stringify(plan)}`;
 }
 
-async function sarvamJson(system, user) {
-  const r = await fetch('https://api.sarvam.ai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'api-subscription-key': process.env.SARVAM_API_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: SARVAM_MODEL, temperature: 0.1, max_tokens: 4000, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!r.ok) throw new Error(`Sarvam chat ${r.status}`);
-  const j = await r.json();
-  const text = String(j.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '');
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('Sarvam chat: no JSON in reply');
-  return JSON.parse(m[0]);
+const nextKey = {}; // per provider: which key to try first, so load spreads across keys
+
+// OpenAI-compatible chat call, provider by provider. 429/401/403 tries the provider's next key;
+// any other failure (or a 12 s stall) moves on to the next provider. Returns [parsed JSON, provider name].
+async function chatJson(task, system, user, schema) {
+  const errors = [];
+  for (const id of available(task)) {
+    const p = PROVIDERS[id], keys = keysFor(p.env);
+    for (let i = 0; i < keys.length; i++) {
+      const k = ((nextKey[id] ?? 0) + i) % keys.length;
+      try {
+        const r = await fetch(p.url, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${keys[k]}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: p.model,
+            temperature: 0.1,
+            messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+            response_format: { type: 'json_schema', json_schema: { name: 'result', schema } },
+            ...(p.effort && { reasoning_effort: 'low' }),
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        if ([401, 402, 403, 429].includes(r.status)) { errors.push(`${p.name} key ${k + 1}: ${r.status}`); continue; }
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const j = await r.json();
+        const text = String(j.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '');
+        const m = text.match(/\{[\s\S]*\}/);
+        if (!m) throw new Error('no JSON in reply');
+        nextKey[id] = (k + 1) % keys.length;
+        return [JSON.parse(m[0]), p.name];
+      } catch (e) {
+        errors.push(`${p.name}: ${e.message}`);
+        break;
+      }
+    }
+  }
+  throw new Error(errors.join('; ') || 'no LLM key set');
 }
+
+const jsonSchema = s => { const { $schema, ...rest } = z.toJSONSchema(s); return rest; };
 
 async function claudeJson(system, user, schema) {
   const r = await claude().messages.parse({
@@ -82,10 +123,9 @@ async function claudeJson(system, user, schema) {
   return r.parsed_output;
 }
 
-const ask = (system, user, schema, sarvamSuffix) =>
-  process.env.ANTHROPIC_API_KEY ? claudeJson(system, user, schema)
-    : process.env.SARVAM_API_KEY ? sarvamJson(`${system}\n\n${sarvamSuffix}`, user)
-      : Promise.reject(new Error('no LLM key set'));
+const ask = async (task, system, user, schema, shape) =>
+  process.env.ANTHROPIC_API_KEY ? [await claudeJson(system, user, schema), 'Claude']
+    : chatJson(task, `${system}\n\n${shape}`, user, jsonSchema(schema));
 
 // Model output is untrusted: keep only well-formed fields.
 export function cleanPlan(o) {
@@ -110,12 +150,13 @@ export function cleanPlan(o) {
 }
 
 export async function parsePlan(text) {
-  return { ...cleanPlan(await ask(PARSE_SYSTEM, text, Plan, PLAN_JSON)), source: llmName() };
+  const [o, source] = await ask('parse', PARSE_SYSTEM, text, Plan, PLAN_JSON);
+  return { ...cleanPlan(o), source };
 }
 
 export async function answerDoubt({ patient, plan, question }) {
-  const o = await ask(doubtSystem(patient, plan), question, Doubt,
+  const [o, source] = await ask('doubt', doubtSystem(patient, plan), question, Doubt,
     'Reply with only a JSON object: {"kind": "answered" or "ask_doctor", "answer": "", "answer_english": ""}');
   const answered = o?.kind === 'answered' && typeof o.answer === 'string' && o.answer.trim();
-  return { kind: answered ? 'answered' : 'ask_doctor', answer: answered ? o.answer.trim() : '', answer_english: String(o?.answer_english ?? ''), source: llmName() };
+  return { kind: answered ? 'answered' : 'ask_doctor', answer: answered ? o.answer.trim() : '', answer_english: String(o?.answer_english ?? ''), source };
 }

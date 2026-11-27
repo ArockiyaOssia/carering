@@ -443,13 +443,13 @@ async function answerDoubt(p, question) {
     const r = await post('/api/doubt', { patient: { name: p.name, lang: p.lang, gender: p.gender, doctor: p.doctor }, plan: p.plan, question });
     if (!r.ok) throw new Error(r.status);
     const a = await r.json();
-    return a.kind === 'answered' && a.answer ? { text: a.answer, en: a.answer_english, source: a.source } : null;
-  } catch {
-    const d = classifyDoubt(question, p.plan.medicines);
-    if (d.kind === 'refill') return { ...line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med }), source: 'rules' };
-    if (d.kind === 'timing') return { ...line(p.lang, 'med', { p, med: d.med }), source: 'rules' };
-    return null;
-  }
+    if (a.kind === 'answered' && a.answer) return { text: a.answer, en: a.answer_english, source: a.source };
+  } catch { /* AI unavailable: the rules below still answer plan questions */ }
+  // The AI can be over-cautious; a clear refill or timing question about a listed tablet is still answered from the plan.
+  const d = classifyDoubt(question, p.plan.medicines);
+  if (d.kind === 'refill') return { ...line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med }), source: 'plan rules' };
+  if (d.kind === 'timing') return { ...line(p.lang, 'med', { p, med: d.med }), source: 'plan rules' };
+  return null;
 }
 
 // ---------- doctor console ----------
