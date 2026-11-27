@@ -31,6 +31,12 @@ const FIELDS = ['name', 'strength', 'times', 'food', 'days'];
 const Plan = z.object({
   patient_name: z.string(),
   age: z.number().int(),
+  patient_phone: z.string(),
+  language: z.enum(['ta', 'hi', '']),
+  gender: z.enum(['F', 'M', '']),
+  family_name: z.string(),
+  family_relation: z.string(),
+  family_phone: z.string(),
   medicines: z.array(z.object({
     name: z.string(),
     strength: z.string(),
@@ -51,10 +57,12 @@ Rules:
 - food: "before", "after" or "any".
 - days: total duration in days (one month = 30). A duration said once at the end applies to every medicine without its own. If none is given, use 0 and add "days" to uncertain.
 - Never guess. If a drug name, strength, timing or duration is unclear or unusual, give your best reading and list that field in uncertain so the doctor checks it.
-- warnings: symptoms the doctor said to watch for, in short plain English. patient_name "" and age 0 if not said.`;
+- warnings: symptoms the doctor said to watch for, in short plain English. patient_name "" and age 0 if not said.
+- patient_phone and family_phone: the 10-digit Indian mobile numbers if said (digits only), else "". family_relation like "son".
+- language: "ta" if the doctor says Tamil, "hi" for Hindi, else "". gender: "F" or "M" only if clear from the words, else "".`;
 
 const PLAN_JSON = `Reply with only a JSON object of this shape, nothing else:
-{"patient_name": "", "age": 0, "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "uncertain": []}], "warnings": []}`;
+{"patient_name": "", "age": 0, "patient_phone": "", "language": "", "gender": "", "family_name": "", "family_relation": "", "family_phone": "", "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "uncertain": []}], "warnings": []}`;
 
 function doubtSystem(patient, plan) {
   const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
@@ -127,6 +135,8 @@ const ask = async (task, system, user, schema, shape) =>
   process.env.ANTHROPIC_API_KEY ? [await claudeJson(system, user, schema), 'Claude']
     : chatJson(task, `${system}\n\n${shape}`, user, jsonSchema(schema));
 
+const mobile = v => { const d = String(v ?? '').replace(/\D/g, '').slice(-10); return /^[6-9]\d{9}$/.test(d) ? d : ''; };
+
 // Model output is untrusted: keep only well-formed fields.
 export function cleanPlan(o) {
   const medicines = (Array.isArray(o?.medicines) ? o.medicines : []).map(m => {
@@ -143,7 +153,14 @@ export function cleanPlan(o) {
     };
   }).filter(m => m.name);
   return {
-    patient: { name: String(o?.patient_name ?? '').trim(), age: Number.isInteger(o?.age) && o.age > 0 ? o.age : '' },
+    patient: {
+      name: String(o?.patient_name ?? '').trim(),
+      age: Number.isInteger(o?.age) && o.age > 0 ? o.age : '',
+      phone: mobile(o?.patient_phone),
+      lang: ['ta', 'hi'].includes(o?.language) ? o.language : '',
+      gender: ['F', 'M'].includes(o?.gender) ? o.gender : '',
+      family: { name: String(o?.family_name ?? '').trim(), relation: String(o?.family_relation ?? '').trim(), phone: mobile(o?.family_phone) },
+    },
     medicines,
     warnings: (Array.isArray(o?.warnings) ? o.warnings : []).map(w => String(w).trim()).filter(Boolean),
   };

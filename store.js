@@ -1,0 +1,94 @@
+// Server-side state in one JSON file: patients and their plans, scheduled calls, call results,
+// doses, alerts, doubts and messages. The scheduler places calls even when no browser is open.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FLAG_EN, SLOT_TIME } from './public/core.js';
+import { sendSms } from './phone.js';
+
+const FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'db.json');
+export const EXPLAIN_DELAY_MS = 60_000; // explain call one minute after "Save & send"
+export const RETRY_MS = 60_000; // "call back in 30 minutes", compressed to one minute for the demo
+const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
+
+const empty = () => ({ settings: { pharmacyPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [] });
+export let db = (() => { try { return { ...empty(), ...JSON.parse(readFileSync(FILE, 'utf8')) }; } catch { return empty(); } })();
+export function save() { mkdirSync(path.dirname(FILE), { recursive: true }); writeFileSync(FILE, JSON.stringify(db)); }
+export function reset() { db = { ...empty(), settings: db.settings }; save(); }
+
+const id = () => Math.random().toString(36).slice(2, 10);
+export const patient = pid => db.patients.find(p => p.id === pid);
+
+// Next time a slot comes round (today if still ahead, else tomorrow).
+export function nextSlot(slot, from = Date.now()) {
+  const d = new Date(from);
+  d.setHours(SLOT_HOUR[slot], 0, 0, 0);
+  if (d.getTime() <= from) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+export function schedule(pid, type, at, slot = null, retry = false) {
+  db.jobs.push({ id: id(), pid, type, slot, retry, at, status: 'pending' });
+}
+
+const medLine = m => `${m.name} ${m.strength} - ${m.times.map(t => SLOT_TIME[t]).join(' & ')}${m.food !== 'any' ? `, ${m.food} food` : ''}, ${m.days} days`;
+
+async function message(pid, kind, to, text) {
+  const result = to ? await sendSms(`+91${to}`, text) : { status: 'not sent', error: 'no number' };
+  db.messages.unshift({ pid, kind, to: to ? `+91 ${to}` : '-', text, at: Date.now(), ...result });
+  db.messages.length = Math.min(db.messages.length, 60);
+  return result;
+}
+
+// "Save & send": store the plan, text the pharmacy, schedule the explain call and daily dose calls.
+export async function savePrescription(p) {
+  const existing = patient(p.phone);
+  const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now() };
+  db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
+  db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
+  const pharmacy = db.settings.pharmacyPhone;
+  const sms = await message(record.id, 'pharmacy', pharmacy,
+    `CareRing Rx from ${record.doctor} for ${record.name}${record.age ? ` (${record.age})` : ''}, +91 ${record.phone}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWarning signs: ${record.plan.warnings.join(', ')}` : ''}`);
+  const at = Date.now() + EXPLAIN_DELAY_MS;
+  schedule(record.id, 'explain', at);
+  const slots = ['morning', 'afternoon', 'night'].filter(s => record.plan.medicines.some(m => m.times.includes(s)));
+  for (const slot of slots) schedule(record.id, 'dose', nextSlot(slot), slot);
+  save();
+  return { replaced: Boolean(existing), sms: { to: pharmacy, ...sms }, explainAt: at, doses: slots.map(slot => ({ slot, at: nextSlot(slot) })) };
+}
+
+const streak = pid => { let n = 0; const d = db.doses.filter(x => x.pid === pid); for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) n++; return n; };
+
+// A finished call (real or simulated): keep the transcript and apply what the call decided.
+export async function recordCall({ pid, type, slot, retry, title, lines, outcome, effects, channel, jobId }) {
+  const p = patient(pid);
+  if (!p) return;
+  const at = Date.now();
+  db.calls.unshift({ id: id(), pid, type, slot, title, lines, outcome, channel, at });
+  db.calls.length = Math.min(db.calls.length, 80);
+  if (jobId) { const j = db.jobs.find(x => x.id === jobId); if (j) j.status = 'done'; }
+  // An explain call placed by hand makes the scheduled one unnecessary.
+  if (type === 'explain') for (const j of db.jobs) if (j.pid === pid && j.type === 'explain' && ['pending', 'due'].includes(j.status)) j.status = 'done';
+  let missed = false;
+  for (const e of effects) {
+    if (e.kind === 'dose') { db.doses.push({ pid, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
+    else if (e.kind === 'teach') p.teach = e.status;
+    else if (e.kind === 'asha') db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: e.text, at, status: 'listed' });
+    else if (e.kind === 'retry') schedule(pid, type, at + RETRY_MS, slot, true);
+    else if (e.kind === 'alert') {
+      db.alerts.unshift({ pid, flag: e.flag, text: e.text, at });
+      db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at, status: 'listed' });
+      await message(pid, 'family', p.family?.phone, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. Advised hospital or 108. Please check on them now.`);
+    } else if (e.kind === 'ticket') db.tickets.unshift({ pid, question: e.question, at, status: 'open' });
+  }
+  // A dose call that is not a retry comes back tomorrow at the same time.
+  if (type === 'dose' && !retry && jobId) schedule(pid, 'dose', nextSlot(slot, at + 60_000), slot);
+  if (missed && streak(pid) === 2) {
+    db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `${p.name} missed 2 doses in a row. Please check the pill count on your visit.`, at, status: 'listed' });
+    await message(pid, 'family', p.family?.phone, `CareRing: ${p.name} has missed two tablet times in a row (latest: ${slot} dose). Please give them a call. - ${p.doctor} clinic`);
+  }
+  save();
+}
+
+// Jobs whose time has come, oldest first.
+export const dueJobs = (now = Date.now()) => db.jobs.filter(j => j.status === 'pending' && j.at <= now).sort((a, b) => a.at - b.at);

@@ -5,7 +5,12 @@ import { startCall, step, allLines } from './public/flows.js';
 
 const DICTATION = 'Saroja, 62. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling.';
 const plan = parsePrescription(DICTATION);
-assert.deepEqual(plan.patient, { name: 'Saroja', age: 62 });
+assert.deepEqual([plan.patient.name, plan.patient.age], ['Saroja', 62]);
+// Everything about the patient can be spoken too: language, phone, family contact.
+const spoken = parsePrescription('Saroja, 62, Tamil, phone 98765 12340. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Son Karthik 98765 00011. Warn giddiness, leg swelling.');
+assert.deepEqual([spoken.patient.lang, spoken.patient.phone, spoken.patient.family], ['ta', '9876512340', { relation: 'son', name: 'Karthik', phone: '9876500011' }]);
+assert.deepEqual(spoken.medicines.map(m => m.name), ['Glycomet', 'Telma', 'Atorva']);
+assert.deepEqual(spoken.warnings, ['giddiness', 'leg swelling']);
 assert.deepEqual(plan.medicines.map(m => m.name), ['Glycomet', 'Telma', 'Atorva']);
 assert.deepEqual(plan.medicines.map(m => m.times), [['morning', 'night'], ['morning'], ['night']]);
 assert.deepEqual(plan.medicines.map(m => m.food), ['after', 'any', 'any']);

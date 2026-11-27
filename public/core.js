@@ -118,7 +118,11 @@ const DUR_RE = /\b(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twel
 const WARN_RE = /\b(?:warn(?:ing)?s?(?:\s+(?:signs?|about|of|for))?|watch\s+(?:out\s+)?for|red\s+flags?|come\s+back\s+if)\b[:\s-]*([\s\S]*)$/i;
 const HEADER_RE = /^\s*(?:patient\s*(?:name)?\s*:?\s*)?([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\s*,?\s*(?:age\s*:?\s*)?(\d{1,3})\s*(?:years?|yrs?|y)?(?:\s*old)?\s*[,.;:-]?/;
 const DRUG_RE = /\b([A-Za-z][A-Za-z-]{2,}(?:\s(?:SR|XR|ER|XL|MR|CR|DS|Plus|Forte))?)\s*(\d+(?:\.\d+)?)\s*(mg|mcg|g|iu|units?)?\b/gi;
-const STOP = new Set(['age', 'aged', 'for', 'take', 'give', 'tab', 'tablet', 'tablets', 'cap', 'capsule', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'times', 'dose', 'and', 'then', 'with', 'after', 'before', 'total', 'till', 'upto', 'about']);
+const PHONE = String.raw`(?:\+?91[\s-]*)?[6-9](?:[\s-]*\d){9}`;
+const FAMILY_RE = new RegExp(String.raw`\b(son|daughter|husband|wife|brother|sister|family|caretaker)\b(?:\s+is)?\s*([A-Z][a-z]+)?\s*,?\s*(?:phone|mobile|number)?\s*:?\s*(${PHONE})`, 'i');
+const PHONE_RE = new RegExp(String.raw`\b(?:phone|mobile|number|cell|contact)\b(?:\s+number)?(?:\s+is)?\s*:?\s*(${PHONE})`, 'i');
+const digits10 = s => s.replace(/\D/g, '').slice(-10);
+const STOP = new Set(['phone', 'mobile', 'number', 'son', 'daughter', 'age', 'aged', 'for', 'take', 'give', 'tab', 'tablet', 'tablets', 'cap', 'capsule', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'times', 'dose', 'and', 'then', 'with', 'after', 'before', 'total', 'till', 'upto', 'about']);
 const HINT = { morning: /\b(morning|breakfast)\b/, afternoon: /\b(afternoon|lunch|noon)\b/, night: /\b(night|bedtime|bed time|dinner|hs|h\.s)\b/ };
 
 const durationOf = m => (/\d/.test(m[1]) ? +m[1] : NUMW[m[1].toLowerCase()]) * { day: 1, week: 7, month: 30 }[m[2].toLowerCase()];
@@ -145,13 +149,23 @@ export function colourFor(name) {
 export function parsePrescription(input) {
   let text = String(input || '').replace(/\s+/g, ' ').trim()
     .replace(/\b(once|twice|thrice|(?:one|two|three|four|\d)\s+times?)\s+(?:a|per)\s+day\b/gi, '$1 daily');
+  // Spoken details first, so phone numbers are never read as doses: "son Karthik 98765 00011", "phone 98765 12340", "Tamil".
+  const patient = { name: '', age: '', phone: '', lang: '', gender: '', family: { name: '', relation: '', phone: '' } };
+  const f = text.match(FAMILY_RE);
+  if (f) { patient.family = { relation: f[1].toLowerCase(), name: f[2] || '', phone: digits10(f[3]) }; text = text.replace(f[0], ' '); }
+  const ph = text.match(PHONE_RE);
+  if (ph) { patient.phone = digits10(ph[1]); text = text.replace(ph[0], ' '); }
+  const lg = text.match(/\b(tamil|hindi)\b/i);
+  if (lg) { patient.lang = lg[1].toLowerCase() === 'hindi' ? 'hi' : 'ta'; text = text.replace(lg[0], ' '); }
+  const gd = text.match(/\b(male|female|man|woman|mr|mrs|ms)\b\.?/i);
+  if (gd) { patient.gender = /^(male|man|mr)$/i.test(gd[1]) ? 'M' : 'F'; text = text.replace(gd[0], ' '); }
+  text = text.replace(/\s+/g, ' ').replace(/^[\s,.;]+/, '');
   let warnings = [];
   const w = text.match(WARN_RE);
   if (w) {
     warnings = w[1].split(/,|;|\.|\band\b|\bor\b/i).map(s => s.trim()).filter(Boolean);
     text = text.slice(0, w.index);
   }
-  const patient = { name: '', age: '' };
   const h = text.match(HEADER_RE);
   if (h && !(h[1].toLowerCase() in FORMULARY)) {
     patient.name = h[1];

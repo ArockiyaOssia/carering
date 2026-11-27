@@ -36,7 +36,7 @@ async function twiml(session, out) {
   session.effects.push(...out.effects);
   let body;
   if (out.end) {
-    session.end = out.end;
+    finish(session, out.end);
     body = `${audio}<Hangup/>`;
   } else {
     // Audio inside Gather: the patient can press 1 or answer while the question is still playing.
@@ -48,11 +48,38 @@ async function twiml(session, out) {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
 }
 
-export async function placeCall(base, { p, type, slot, retry }) {
+// The call is over (once): hand the transcript and decisions to the caller.
+function finish(session, outcome) {
+  if (session.end) return;
+  session.end = outcome;
+  session.onDone?.(session);
+  setTimeout(() => sessions.delete(session.id), 10 * 60_000);
+}
+
+export const liveCalls = () => [...sessions.values()].filter(x => !x.end).map(x => ({ pid: x.s.p.id, type: x.s.type, slot: x.s.slot, status: x.status, lines: x.lines }));
+
+export async function sendSms(to, body) {
+  const { sid, token, from } = env();
+  if (!(sid && token && from)) return { status: 'not sent', error: 'Twilio keys not set' };
+  try {
+    const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` },
+      body: new URLSearchParams({ To: to, From: from, Body: body }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const j = await r.json().catch(() => ({}));
+    return r.ok ? { status: j.status || 'queued' } : { status: 'failed', error: j.message || `HTTP ${r.status}` };
+  } catch (e) {
+    return { status: 'failed', error: e.message };
+  }
+}
+
+export async function placeCall(base, { p, type, slot, retry }, onDone) {
   const { sid, token, from } = env();
   const id = randomUUID();
   const s = startCall({ type, p, slot, retry });
-  const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio' };
+  const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
   await prewarm(allLines(s).map(l => l.text), p.lang);
@@ -67,15 +94,11 @@ export async function placeCall(base, { p, type, slot, retry }) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     sessions.delete(id);
+    session.end = 'failed';
     throw Object.assign(new Error(j.message || `Twilio ${r.status}`), { status: 400 }); // not 5xx: the tunnel would hide the message
   }
   session.status = 'dialing';
   return id;
-}
-
-export function callState(id) {
-  const x = sessions.get(id);
-  return x && { status: x.status, lines: x.lines, effects: x.end ? x.effects : [], end: x.end };
 }
 
 // Twilio webhooks. Returns [status, contentType, body].
@@ -117,7 +140,7 @@ export async function webhook(route, id, url, raw, signature) {
     const na = noAnswer(s);
     session.lines.push({ who: 'system', text: `Not answered (${st})` });
     session.effects.push(...na.effects);
-    session.end = `not answered (${st})`;
-  } else if (!session.end && st === 'completed') session.end = 'patient hung up';
+    finish(session, `not answered (${st})`);
+  } else if (!session.end && st === 'completed') finish(session, 'patient hung up');
   return [200, 'text/xml', '<Response/>'];
 }

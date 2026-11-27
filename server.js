@@ -6,7 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, llmName } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
-import { placeCall, callState, webhook, phoneReady } from './phone.js';
+import { placeCall, webhook, phoneReady, liveCalls } from './phone.js';
+import { db, save, reset, patient, savePrescription, recordCall, dueJobs } from './store.js';
+import { SLOTS } from './public/core.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PORT = Number(process.env.PORT) || 3000;
@@ -40,24 +42,89 @@ async function readBody(req) {
 }
 const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 
-// Twilio must reach this server: PUBLIC_URL, or the tunnel host the app was opened on.
-function publicBase(req) {
-  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
-  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
-  if (!host || /^(localhost|127\.|\[::1\])/.test(host)) throw fail(400, 'Open CareRing through your public tunnel URL (or set PUBLIC_URL) so Twilio can reach it.');
-  return `https://${host}`;
+// Twilio must reach this server: PUBLIC_URL, or the last public (tunnel) host the app was opened on.
+let seenBase = null;
+const publicBase = () => (process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, '') : seenBase);
+
+// The doctor's approved prescription, from the browser: validate everything before it is stored.
+const MOBILE = /^[6-9]\d{9}$/;
+function checkPrescription(b) {
+  const p = b?.patient ?? {}, meds = b?.plan?.medicines;
+  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
+  const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
+  return {
+    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: 'Dr. Meena',
+    family: { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: MOBILE.test(String(p.family?.phone)) ? String(p.family.phone) : '' },
+    plan: {
+      medicines: meds.slice(0, 12).map(m => ({ name: str(m.name, 40), strength: str(m.strength, 20), times: (m.times ?? []).filter(t => SLOTS.includes(t)), food: ['before', 'after', 'any'].includes(m.food) ? m.food : 'any', days: Number(m.days) || 0, colour: str(m.colour, 12), shape: str(m.shape, 12) })),
+      warnings: (b.plan.warnings ?? []).slice(0, 8).map(w => str(w, 40)).filter(Boolean),
+    },
+    transcript: str(b.transcript, 3000),
+  };
 }
 
-function checkPatient(p) {
-  if (!p || !/^[6-9]\d{9}$/.test(String(p.phone)) || !['ta', 'hi'].includes(p.lang) || !Array.isArray(p.plan?.medicines)) throw fail(400, 'bad patient');
-  return p;
+// Place a real call for a scheduled job or a "call now". Returns an error message or null.
+async function callNow(pid, type, slot, retry, jobId) {
+  const p = patient(pid);
+  if (!p) return 'unknown patient';
+  if (!phoneReady()) return 'Twilio keys not set: use the browser simulation';
+  const base = publicBase();
+  if (!base) return 'Twilio cannot reach this laptop: set PUBLIC_URL to your tunnel address';
+  const title = `${type === 'explain' ? 'Explain call' : `${slot} dose call`}${retry ? ' (retry)' : ''}`;
+  try {
+    await placeCall(base, { p, type, slot, retry }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
+    return null;
+  } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
+
+// Scheduler: every 5 s, place calls whose time has come. Without Twilio they wait as "due" for the browser simulation.
+setInterval(async () => {
+  for (const j of dueJobs()) {
+    if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
+    j.status = 'calling'; save();
+    const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id);
+    if (err) { j.status = 'failed'; j.error = err; save(); }
+  }
+}, 5000).unref();
 
 const AI = { '/api/parse': b => parsePlan(String(b.text ?? '').slice(0, 5000)), '/api/doubt': b => answerDoubt({ patient: b.patient ?? {}, plan: b.plan ?? {}, question: String(b.question ?? '').slice(0, 1000) }) };
 
 async function route(req, res, url) {
   const { pathname } = url;
-  if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, { voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady() });
+  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
+  if (host && !/^(localhost|127\.|\[::1\])/.test(host)) seenBase = `https://${host}`;
+  const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
+  if (req.method === 'GET' && pathname === '/api/state') {
+    return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
+  }
+  if (req.method === 'POST' && pathname === '/api/prescriptions') return send(res, 200, await savePrescription(checkPrescription(await readJson(req))));
+  if (req.method === 'POST' && pathname === '/api/settings') {
+    const { pharmacyPhone } = await readJson(req);
+    if (pharmacyPhone && !MOBILE.test(String(pharmacyPhone))) return send(res, 400, { error: 'Pharmacy number must be a 10-digit mobile' });
+    db.settings.pharmacyPhone = String(pharmacyPhone ?? ''); save();
+    return send(res, 200, db.settings);
+  }
+  if (req.method === 'POST' && pathname === '/api/calls/now') {
+    const b = await readJson(req);
+    if (!['explain', 'dose'].includes(b.type) || (b.type === 'dose' && !SLOTS.includes(b.slot))) return send(res, 400, { error: 'bad call type' });
+    const err = await callNow(String(b.pid), b.type, b.slot ?? null, false, null);
+    return err ? send(res, 400, { error: err }) : send(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && pathname === '/api/calls/report') { // a call played in the browser simulation
+    const b = await readJson(req);
+    if (!patient(String(b.pid))) return send(res, 400, { error: 'unknown patient' });
+    const effects = (Array.isArray(b.effects) ? b.effects : []).filter(e => ['dose', 'teach', 'asha', 'alert', 'retry', 'ticket'].includes(e?.kind)).slice(0, 10);
+    const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 80).map(l => ({ who: String(l.who), text: String(l.text).slice(0, 400), en: l.en ? String(l.en).slice(0, 400) : undefined, intent: l.intent ? String(l.intent) : undefined }));
+    await recordCall({ pid: String(b.pid), type: ['explain', 'doubt'].includes(b.type) ? b.type : 'dose', slot: SLOTS.includes(b.slot) ? b.slot : null, retry: Boolean(b.retry), title: String(b.title ?? '').slice(0, 80), lines, outcome: String(b.outcome ?? '').slice(0, 120), effects, channel: 'simulator', jobId: b.jobId ? String(b.jobId) : null });
+    return send(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && pathname === '/api/tickets/answer') {
+    const t = db.tickets[Number((await readJson(req)).index)];
+    if (t) { t.status = 'answered'; save(); }
+    return send(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && pathname === '/api/reset') { reset(); return send(res, 200, { ok: true }); }
 
   if (req.method === 'POST' && AI[pathname]) {
     const body = await readJson(req);
@@ -93,21 +160,6 @@ async function route(req, res, url) {
     return send(res, 200, await readFile(file), 'audio/mpeg');
   }
 
-  if (req.method === 'POST' && pathname === '/api/realcall') {
-    if (!phoneReady()) return send(res, 400, { error: 'Twilio and Sarvam keys are not set' });
-    const b = await readJson(req);
-    if (!['explain', 'dose'].includes(b.type) || (b.type === 'dose' && !['morning', 'afternoon', 'night'].includes(b.slot))) return send(res, 400, { error: 'bad call type' });
-    try {
-      return send(res, 200, { id: await placeCall(publicBase(req), { p: checkPatient(b.patient), type: b.type, slot: b.slot, retry: Boolean(b.retry) }) });
-    } catch (e) {
-      console.warn(`real call failed: ${e.message}`);
-      return send(res, e.status ?? 500, { error: e.message });
-    }
-  }
-  if (req.method === 'GET' && pathname.startsWith('/api/realcall/')) {
-    const st = callState(pathname.split('/').pop());
-    return st ? send(res, 200, st) : send(res, 404, { error: 'unknown call' });
-  }
   const hook = pathname.match(/^\/twilio\/(voice|gather|status)$/);
   if (req.method === 'POST' && hook) {
     const raw = await readBody(req);

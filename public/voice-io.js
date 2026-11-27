@@ -48,6 +48,14 @@ export class Mic {
     if (this.speaking && this.below >= 800) { this.speaking = false; this.emit('end'); }
   }
 
+  // Finish the utterance being captured right now (the doctor tapped stop). False if nothing was being captured.
+  endNow() {
+    if (!this.capture) return false;
+    this.speaking = false;
+    this.emit('end');
+    return true;
+  }
+
   // Wait for one utterance. onEnd(null) on silence, else onEnd({ wav, snrDb }). Returns a cancel function.
   listen({ timeoutMs, onStart, onEnd }) {
     let timer, done = false;

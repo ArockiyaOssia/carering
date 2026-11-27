@@ -3,5 +3,6 @@ node_modules/
 .env.*
 !.env.example
 .cache/
+data/
 .DS_Store
 *.log
