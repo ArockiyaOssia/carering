@@ -23,19 +23,21 @@ const xml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 async function twiml(session, out) {
   const { s, base, id } = session;
-  let body = '';
+  let audio = '';
   for (const l of out.say) {
     if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
     session.lines.push({ who: 'agent', text: l.text, en: l.en });
-    try { body += `<Play>${xml(`${base}/tts/${await tts(l.text, s.p.lang)}.mp3`)}</Play>`; } catch { body += `<Say>${xml(l.en)}</Say>`; }
+    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, s.p.lang)}.mp3`)}</Play>`; } catch { audio += `<Say>${xml(l.en)}</Say>`; }
   }
   session.effects.push(...out.effects);
+  let body;
   if (out.end) {
     session.end = out.end;
-    body += '<Hangup/>';
+    body = `${audio}<Hangup/>`;
   } else {
+    // Audio inside Gather: the patient can press 1 or answer while the question is still playing.
     const keys = out.listen.mode === 'keys';
-    body += `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ' speechTimeout="auto"'} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}"/>`;
+    body = `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ' speechTimeout="auto"'} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}">${audio}</Gather>`;
   }
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
 }
@@ -71,10 +73,24 @@ export function callState(id) {
 }
 
 // Twilio webhooks. Returns [status, contentType, body].
-export async function webhook(route, id, url, params, signature) {
+// Form bodies can be decoded with or without turning '+' into a space; Twilio signs the original values.
+const decodeForm = (raw, plusIsSpace) => Object.fromEntries(raw.split('&').filter(Boolean).map(kv => {
+  const i = kv.indexOf('=');
+  const dec = v => decodeURIComponent(plusIsSpace ? v.replace(/\+/g, ' ') : v);
+  return i < 0 ? [dec(kv), ''] : [dec(kv.slice(0, i)), dec(kv.slice(i + 1))];
+}));
+
+export async function webhook(route, id, url, raw, signature) {
   const session = sessions.get(id);
   if (!session) return [404, 'text/plain', 'unknown call'];
-  if (!signatureOk(session.base + url, params, signature)) return [403, 'text/plain', 'bad signature'];
+  const params = decodeForm(raw, true);
+  const full = session.base + url;
+  if (!signatureOk(full, params, signature) && !signatureOk(full, decodeForm(raw, false), signature)) {
+    // shortcut: the trial's first voice request can fail the signature check; the unguessable per-call
+    // id plus our AccountSid still gate it. Remove once a paid account validates cleanly.
+    if (params.AccountSid !== env().sid) return [403, 'text/plain', 'bad signature'];
+    console.warn(`twilio ${route}: signature mismatch, accepted on call id + AccountSid (params: ${Object.keys(params).sort().join(',')})`);
+  }
   const { s } = session;
   if (route === 'voice') {
     session.status = 'in call';

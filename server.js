@@ -93,8 +93,10 @@ async function route(req, res, url) {
   }
   const hook = pathname.match(/^\/twilio\/(voice|gather|status)$/);
   if (req.method === 'POST' && hook) {
-    const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
-    const [status, type, body] = await webhook(hook[1], url.searchParams.get('id'), req.url, params, req.headers['x-twilio-signature']);
+    const raw = await readBody(req);
+    const params = Object.fromEntries(new URLSearchParams(raw));
+    const [status, type, body] = await webhook(hook[1], url.searchParams.get('id'), req.url, raw, req.headers['x-twilio-signature']);
+    console.log(`twilio ${hook[1]} -> ${status}`, [params.CallStatus, params.Digits && `digits ${params.Digits}`, params.SpeechResult && `heard "${params.SpeechResult}"`].filter(Boolean).join(', '));
     return send(res, status, body, type);
   }
 
@@ -109,6 +111,7 @@ http.createServer(async (req, res) => {
     await route(req, res, new URL(req.url, 'http://localhost'));
   } catch (e) {
     if (e.code === 'ENOENT') return send(res, 404, 'not found', 'text/plain');
+    if (!e.status) console.warn(`${req.method} ${req.url}: ${e.stack}`);
     send(res, e.status ?? 400, { error: e.status ? e.message : 'bad request' });
   }
 }).listen(PORT, () => {
