@@ -1,7 +1,7 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
 // 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
 // When no Twilio key is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, classify, classifyDoubt, infoRequest, line, spokenPlan, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, spokenPlan, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
 import { startCall, step, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 
@@ -222,16 +222,18 @@ function setDictating(on, hint) {
   $('#micHint').textContent = hint ?? (on ? 'Listening… tap again when you are done.' : 'Tap the mic and speak. Or click the box below and dictate with Wispr Flow (hold Ctrl + Win).');
 }
 
-function appendText(t) {
+function appendText(t, reparse = true) {
   if (!t) return;
   const box = $('#dictation');
   box.value = `${box.value} ${t}`.trim();
   box.scrollTop = box.scrollHeight;
+  if (!reparse) return;
   clearTimeout(parseTimer);
   parseTimer = setTimeout(understand, 700);
 }
 
 $('#micBtn').onclick = async () => {
+  if (asking) return;
   if (dictating) return stopDictation();
   if (cfg().stt && await ensureMic()) return dictateSarvam();
   if (SR) return dictateBrowser();
@@ -250,14 +252,15 @@ async function dictateSarvam() {
   }
   setDictating(false);
   clearTimeout(parseTimer);
-  understand();
+  await understand();
+  askForMissing();
 }
 
 function dictateBrowser() {
   const rec = new SR();
   rec.lang = 'en-IN'; rec.continuous = true; rec.interimResults = false;
   rec.onresult = e => { for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) appendText(e.results[i][0].transcript); };
-  rec.onend = () => { setDictating(false); understand(); };
+  rec.onend = async () => { setDictating(false); await understand(); askForMissing(); };
   stopDictation = () => rec.stop();
   setDictating(true);
   const bars = [...document.querySelectorAll('#wave i')];
@@ -266,7 +269,7 @@ function dictateBrowser() {
   rec.start();
 }
 
-$('#exampleBtn').onclick = () => { $('#dictation').value = EXAMPLE; understand(); };
+$('#exampleBtn').onclick = async () => { $('#dictation').value = EXAMPLE; await understand(); askForMissing(); };
 $('#dictation').addEventListener('input', () => { clearTimeout(parseTimer); parseTimer = setTimeout(understand, 1200); });
 
 // Turn the spoken text into a plan: the AI when a key is set, the offline rules otherwise; rules fill any gaps.
@@ -276,11 +279,12 @@ async function understand() {
   if (!text) return;
   const seq = ++parseSeq;
   const rules = parsePrescription(text);
+  if (rules.pharmacy && rules.pharmacy !== $('#pharmacy').value) { $('#pharmacy').value = rules.pharmacy; post('/api/settings', { pharmacyPhone: rules.pharmacy }); }
   note('#parseNote', cfg().llm ? `Understanding with ${cfg().llm}…` : 'Understanding…');
   let plan = rules, source = 'offline rules';
   if (cfg().llm) {
     try {
-      const r = await post('/api/parse', { text });
+      const r = await post('/api/parse', { text: spokenDigits(text) });
       if (!r.ok) throw new Error(r.status);
       plan = await r.json();
       source = plan.source;
@@ -299,6 +303,73 @@ async function understand() {
   renderMeds(first);
   note('#parseNote', plan.medicines.length ? `Understood by ${source}: ${plan.medicines.length} tablet(s).` : 'No tablets heard yet. Try: "Glycomet 500 twice a day after food".', plan.medicines.length ? 'ok' : 'warn');
   if (first) $('#review').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ---------- voice prompts: CareRing asks out loud for whatever is still missing ----------
+
+const ASK = {
+  name: { q: "What is the patient's name?", hint: 'Say the name' },
+  phone: { q: "What is the patient's mobile number?", hint: 'Say the 10-digit mobile number' },
+  lang: { q: 'Should we call in Tamil or Hindi?', hint: 'Say Tamil or Hindi' },
+};
+const missingField = () => (!$('#pName').value.trim() ? 'name' : !/^[6-9]\d{9}$/.test($('#pPhone').value.trim()) ? 'phone' : !$('#pLang').value ? 'lang' : null);
+
+// One short spoken answer: Sarvam (with VAD) when available, else the browser recogniser.
+async function listenOnce(ms = 9000) {
+  if (cfg().stt && await ensureMic()) {
+    const heard = await new Promise(res => mic.listen({ timeoutMs: ms, onEnd: res }));
+    return heard ? transcribe(heard.wav, 'en').catch(() => '') : '';
+  }
+  if (!SR) return '';
+  return new Promise(res => {
+    const rec = new SR();
+    rec.lang = 'en-IN';
+    let text = '';
+    rec.onresult = e => { text = e.results[0][0].transcript; };
+    rec.onend = () => res(text);
+    rec.onerror = () => res('');
+    rec.start();
+  });
+}
+
+let asking = false;
+async function askForMissing() {
+  if (asking || dictating || !draft) return;
+  asking = true;
+  try {
+    for (let tries = 0; tries < 4; tries++) {
+      const f = missingField();
+      if (!f) break;
+      $('#askLine').hidden = false;
+      $('#askLine').innerHTML = `<span class="ask-dot"></span><b>CareRing:</b> ${esc(ASK[f].q)}`;
+      $('#micHint').textContent = `${ASK[f].hint}… listening`;
+      await speak(ASK[f].q, 'en');
+      setDictating(true, `${ASK[f].hint}… listening`);
+      const said = (await listenOnce()).trim();
+      setDictating(false);
+      if (!said) continue;
+      if (f === 'phone') {
+        const d = spokenDigits(said).replace(/\D/g, '').slice(-10);
+        if (!/^[6-9]\d{9}$/.test(d)) { await speak("Sorry, I didn't get ten digits.", 'en'); continue; }
+        $('#pPhone').value = d;
+        appendText(`Phone ${d}.`, false);
+        await speak(`Mobile ${d.slice(0, 5).split('').join(' ')}, ${d.slice(5).split('').join(' ')}.`, 'en'); // read back to confirm
+      } else if (f === 'lang') {
+        const lang = /hindi|हिंदी|हिन्दी/i.test(said) ? 'hi' : /tamil|தமிழ்/i.test(said) ? 'ta' : '';
+        if (!lang) continue;
+        $('#pLang').value = lang;
+        appendText(lang === 'hi' ? 'Hindi.' : 'Tamil.', false);
+      } else {
+        const name = said.replace(/^(the\s+)?(patient('s)?\s+)?(name\s+is\s+)?/i, '').replace(/[.,]/g, '').trim();
+        $('#pName').value = name.replace(/\b\w/g, c => c.toUpperCase());
+      }
+      updateSend();
+    }
+  } finally {
+    asking = false;
+    $('#askLine').hidden = !missingField() ? true : $('#askLine').hidden;
+    setDictating(false);
+  }
 }
 
 // Fill the patient card from speech, without overwriting what the doctor typed by hand.
@@ -429,7 +500,7 @@ function showSent(b, j) {
 $('#newBtn').onclick = () => {
   $('#dictation').value = ''; draft = null; edited.clear();
   for (const sel of ['#pName', '#pAge', '#pPhone', '#fName', '#fPhone', '#warnings']) $(sel).value = '';
-  $('#pLang').value = ''; $('#sent').hidden = true; $('#review').hidden = true; note('#parseNote', '');
+  $('#pLang').value = ''; $('#sent').hidden = true; $('#review').hidden = true; $('#askLine').hidden = true; note('#parseNote', '');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 };
 $('#toFollowups').onclick = () => show('followups');

@@ -122,6 +122,24 @@ const PHONE = String.raw`(?:\+?91[\s-]*)?[6-9](?:[\s-]*\d){9}`;
 const FAMILY_RE = new RegExp(String.raw`\b(son|daughter|husband|wife|brother|sister|family|caretaker)\b(?:\s+is)?\s*([A-Z][a-z]+)?\s*,?\s*(?:phone|mobile|number)?\s*:?\s*(${PHONE})`, 'i');
 const PHONE_RE = new RegExp(String.raw`\b(?:phone|mobile|number|cell|contact)\b(?:\s+number)?(?:\s+is)?\s*:?\s*(${PHONE})`, 'i');
 const digits10 = s => s.replace(/\D/g, '').slice(-10);
+const PHARMACY_RE = new RegExp(String.raw`\b(?:pharmacy|chemist|medical shop|clinic counter)\b(?:\s+(?:number|phone|mobile))?(?:\s+is)?\s*:?\s*(${PHONE})`, 'i');
+
+// Spoken numbers to digits: "nine eight double four three..." -> "98443...". Only runs that spell 6+ digits
+// (phone numbers) are changed, so "three months" or "Telma 40" stay as they are.
+const DIGIT_WORDS = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
+const NUM_RUN = /\b(?:(?:double|triple)\s+)?(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+)(?:[\s,-]+(?:(?:double|triple)\s+)?(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+))+\b/gi;
+export function spokenDigits(text) {
+  return String(text).replace(NUM_RUN, run => {
+    let out = '', times = 1;
+    for (const t of run.toLowerCase().split(/[\s,-]+/)) {
+      if (t === 'double') { times = 2; continue; }
+      if (t === 'triple') { times = 3; continue; }
+      out += (DIGIT_WORDS[t] ?? t).repeat(times);
+      times = 1;
+    }
+    return out.length >= 6 ? out : run;
+  });
+}
 const STOP = new Set(['phone', 'mobile', 'number', 'son', 'daughter', 'age', 'aged', 'for', 'take', 'give', 'tab', 'tablet', 'tablets', 'cap', 'capsule', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'times', 'dose', 'and', 'then', 'with', 'after', 'before', 'total', 'till', 'upto', 'about']);
 const HINT = { morning: /\b(morning|breakfast)\b/, afternoon: /\b(afternoon|lunch|noon)\b/, night: /\b(night|bedtime|bed time|dinner|hs|h\.s)\b/ };
 
@@ -150,7 +168,11 @@ export function parsePrescription(input) {
   let text = String(input || '').replace(/\s+/g, ' ').trim()
     .replace(/\b(once|twice|thrice|(?:one|two|three|four|\d)\s+times?)\s+(?:a|per)\s+day\b/gi, '$1 daily');
   // Spoken details first, so phone numbers are never read as doses: "son Karthik 98765 00011", "phone 98765 12340", "Tamil".
+  text = spokenDigits(text);
   const patient = { name: '', age: '', phone: '', lang: '', gender: '', family: { name: '', relation: '', phone: '' } };
+  let pharmacy = '';
+  const rx = text.match(PHARMACY_RE);
+  if (rx) { pharmacy = digits10(rx[1]); text = text.replace(rx[0], ' '); }
   const f = text.match(FAMILY_RE);
   if (f) { patient.family = { relation: f[1].toLowerCase(), name: f[2] || '', phone: digits10(f[3]) }; text = text.replace(f[0], ' '); }
   const ph = text.match(PHONE_RE);
@@ -203,7 +225,7 @@ export function parsePrescription(input) {
     if (!m.days) m.days = globalDays;
     if (!m.days) m.uncertain.push('days');
   }
-  return { patient, medicines, warnings };
+  return { patient, medicines, warnings, pharmacy };
 }
 
 // ---------- understanding the patient ----------
