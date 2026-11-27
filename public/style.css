@@ -246,3 +246,4 @@ details.calllog summary { cursor: pointer; font-size: 14px; color: var(--muted);
 .ask { display: inline-flex; gap: 8px; align-items: center; background: #0f1724; color: #e2e8f0; border-radius: 99px; padding: 8px 16px; margin: 0 0 10px; font-size: 16px; animation: rise .35s ease both; }
 .ask b { color: #5eead4; }
 .ask-dot { width: 9px; height: 9px; border-radius: 50%; background: #5eead4; animation: blink 1s infinite; }
+.tag.partly { background: #fff3d1; color: var(--warn-ink); }

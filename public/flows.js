@@ -1,130 +1,241 @@
 // Call flows as one small state machine, shared by the browser simulator and real phone calls.
-// step(session, input) -> { say: [{text, en} | {system}], listen: null | {mode, chips, timeout, label}, end: null | outcome, effects: [] }
-// input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'}
-import { classify, teachBack, line, infoRequest, medMentions, FLAG_EN } from './core.js';
+// Clear replies are handled by fast rules (keys, "eduthutten", times of day, danger words, "spell it").
+// Anything else (a question, chit-chat, "can you hang up?") goes to the LLM, grounded on the prescription,
+// which replies in the patient's language and tells the engine what the patient meant.
+//
+// step(session, input) -> { say: [{text, en, lang} | {system}], listen, end, effects, llm }
+//   input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'} | {type:'llm', intent, reply, ...}
+//   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
+import { classify, line, infoRequest, medMentions, timesSaid, langChoice, FLAG_EN } from './core.js';
 
 export function startCall({ type, p, slot = null, retry = false }) {
   const meds = type === 'dose' ? p.plan.medicines.filter(m => m.times.includes(slot)) : p.plan.medicines;
-  return { type, p, slot, retry, meds, phase: 'new', attempt: 0, misses: 0, silences: 0, infos: 0, flag: null };
+  return { type, p: { ...p }, slot, retry, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
 }
 
-const lineFor = (s, key, ctx = {}) => line(s.p.lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
+const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
   return s.type === 'dose'
     ? { end: 'missed: no answer twice', effects: [{ kind: 'dose', status: 'missed' }] }
-    : { end: 'not answered twice: ASHA asked to visit', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'asha', text: `${s.p.name} did not answer the explain call twice. Please explain the new prescription on your visit.` }] };
+    : { end: 'not answered twice: ASHA asked to visit', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'asha', text: `${s.p.name} did not answer the call twice. Please explain the new prescription on your visit.` }] };
+}
+
+// What the LLM is told the agent is waiting for, per phase.
+function goal(s) {
+  const med = s.meds[s.i];
+  if (s.phase === 'med') return `You explained ${med.name} (${med.colour || ''} ${med.shape || ''} tablet) and asked when the patient will take it. Correct answer: ${med.times.join(' and ')}${med.food !== 'any' ? `, ${med.food} food` : ''}. Use intent "correct" if their answer matches, "incorrect" if it does not.`;
+  if (s.phase === 'dose' || s.phase === 'confirm') return `You asked whether the patient has taken the ${s.slot} tablets (${s.meds.map(m => m.name).join(', ')}). Use intent "taken" or "not_taken" if they answered that.`;
+  return 'You asked whether the patient has any doubt about the tablets. Use intent "no_more_questions" if they have none.';
 }
 
 export function step(s, input) {
-  const out = { say: [], listen: null, end: null, effects: [] };
-  const add = (key, ctx) => out.say.push(lineFor(s, key, ctx));
-  const listen = (phase, chips, extra = {}) => { s.phase = phase; out.listen = { mode: 'voice', chips, timeout: 9, ...extra }; return out; };
+  const out = { say: [], listen: null, end: null, effects: [], llm: null };
+  const add = (key, ctx, lang) => { const l = lineFor(s, key, ctx, lang); out.say.push(l); s.history.push({ who: 'agent', text: l.text }); };
+  const listen = (phase, chips, extra = {}) => { s.phase = phase; out.listen = { mode: 'voice', chips, timeout: 10, ...extra }; return out; };
   const finish = outcome => { s.phase = 'done'; out.end = outcome; return out; };
   const effect = e => out.effects.push(e);
-  const speech = input.type === 'speech' ? classify(input.text) : null;
+  const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
+  if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
-  // Red-flag words win over everything. Ask once only if the line was unclear or also had a "no"
-  // in it ("nenju vali illa"); yes, unclear or silence escalates.
-  const red = (flag, text) => { add('redAction'); effect({ kind: 'alert', flag, text }); return finish(`RED FLAG: ${FLAG_EN[flag]}`); };
-  const onFlag = c => {
+  // ----- shared moves -----
+  const red = (flag, text) => { add('redAction'); effect({ kind: 'alert', flag, text }); return finish(`RED FLAG: ${FLAG_EN[flag] ?? FLAG_EN.other}`); };
+  const onFlag = c => { // danger words win; ask once only if the line was unclear or had a "no" in it
     const unsure = (input.conf != null && input.conf < 0.6) || c.hits.some(h => h.intent === 'not_taken');
     if (!unsure) return red(c.flag, input.text);
     s.flag = { flag: c.flag, text: input.text, back: s.phase };
     add('flagConfirm', { flag: c.flag });
     return listen('flagConfirm', 'yesno', { timeout: 8 });
   };
+  const askLLM = () => { out.llm = { utterance: input.text, goal: goal(s), history: s.history.slice(-8) }; return out; };
 
-  // ----- explain call -----
-  const askTeach = first => { add(first ? 'teachAsk' : 'tryAgain'); return listen('teach', 'teach', { label: 'teach-back', timeout: 15 }); };
-  const teachFail = () => {
-    effect({ kind: 'teach', status: 'failed' });
-    effect({ kind: 'asha', text: `${s.p.name} could not repeat the prescription back. Please explain the tablets in person.` });
-    add('teachFail'); add('close');
-    return finish('teach-back failed: ASHA visit');
+  // ----- explain call: language, then one tablet at a time, then doubts -----
+  const explainMed = () => {
+    const med = s.meds[s.i];
+    add('med', { med });
+    add('checkMed', { med });
+    s.fixed = false;
+    return listen('med', 'teachMed', { label: 'teach-back' });
+  };
+  const nextMed = () => {
+    s.i++;
+    if (s.i < s.meds.length) return explainMed();
+    if (s.p.plan.warnings?.length) add('warn', { warnings: s.p.plan.warnings });
+    add('anyDoubt');
+    return listen('qa', 'qa', { label: 'question' });
+  };
+  const wrongAnswer = () => { // correct once, then move on (no endless repeating)
+    if (!s.fixed) { s.fixed = true; add('fixMed', { med: s.meds[s.i] }); add('checkMed', { med: s.meds[s.i] }); return listen('med', 'teachMed', { label: 'teach-back' }); }
+    s.wrong.push(s.meds[s.i].name);
+    return nextMed();
+  };
+  const closeExplain = () => {
+    if (s.type === 'explain') {
+      const ok = !s.wrong.length;
+      effect({ kind: 'teach', status: ok ? 'passed' : 'partly' });
+      if (!ok) effect({ kind: 'asha', text: `${s.p.name} was unsure about ${s.wrong.join(', ')}. Please go over these tablets on your visit.` });
+      add('close');
+      return finish(ok ? 'understood every tablet' : `unsure about ${s.wrong.join(', ')}: ASHA to follow up`);
+    }
+    add('bye');
+    return finish(s.questions ? `answered ${s.questions} question(s)` : 'no questions');
+  };
+  const reask = () => {
+    if (s.phase === 'lang') { add('chooseLang', {}, 'ta'); add('chooseLang', {}, 'hi'); return listen('lang', 'lang', { timeout: 10, sttLang: 'auto', label: 'language' }); }
+    if (s.phase === 'med') { add('checkMed', { med: s.meds[s.i] }); return listen('med', 'teachMed', { label: 'teach-back' }); }
+    if (s.phase === 'qa') { add('anyMore'); return listen('qa', 'qa', { label: 'question' }); }
+    if (s.phase === 'confirm') { add('doseConfirm'); return listen('confirm', 'yesno'); }
+    add('doseAsk'); return listen('dose', 'dose');
   };
 
   // ----- dose call -----
-  const askDose = () => { add('doseAsk'); return listen('dose', 'dose'); };
   const taken = () => { add('doseThanks'); effect({ kind: 'dose', status: 'taken' }); return finish('taken'); };
   const notTaken = who => {
     if (s.retry) { add('bye'); effect({ kind: 'dose', status: 'missed' }); return finish('missed: still not taken'); }
     add(who === 'other_person' ? 'otherPerson' : 'doseLater');
     effect({ kind: 'retry', minutes: 30 });
-    return finish(`${who === 'other_person' ? 'someone else answered' : 'not yet'}: calling back in 30 min`);
+    return finish(`${who === 'other_person' ? 'someone else answered' : 'not yet'}: calling back later`);
   };
   const keypad = () => { add('keypad'); s.phase = 'keypad'; out.listen = { mode: 'keys', chips: null, timeout: 10 }; return out; };
-  const unclear = why => { add('bye'); effect({ kind: 'dose', status: 'unclear' }); return finish(why); };
+  const unclearDose = why => { add('bye'); effect({ kind: 'dose', status: 'unclear' }); return finish(why); };
+  const endEarly = () => {
+    add('endEarly');
+    if (s.type === 'dose') effect({ kind: 'dose', status: 'unclear' });
+    if (s.type === 'explain') { effect({ kind: 'teach', status: 'partly' }); effect({ kind: 'retry', minutes: 30 }); }
+    return finish('patient wanted to end the call: calling back later');
+  };
+
+  // ----- the LLM's reading of a free-form reply -----
+  if (input.type === 'llm') {
+    if (input.intent === 'red_flag') return red(input.flag in FLAG_EN ? input.flag : 'other', s.lastText);
+    if (input.reply) { out.say.push({ text: input.reply, en: input.reply_english, lang: s.p.lang }); s.history.push({ who: 'agent', text: input.reply }); }
+    if (input.intent === 'ask_doctor') effect({ kind: 'ticket', question: input.doctor_question || s.lastText });
+    if (input.intent === 'end_call') return endEarly();
+    if (['dose', 'confirm'].includes(s.phase)) {
+      if (input.intent === 'taken') return taken();
+      if (input.intent === 'not_taken') return notTaken();
+    }
+    if (s.phase === 'med') {
+      if (input.intent === 'correct') { if (!input.reply) add('rightShort'); return nextMed(); }
+      if (input.intent === 'incorrect') return wrongAnswer();
+    }
+    if (s.phase === 'qa') {
+      if (input.intent === 'no_more_questions') return closeExplain();
+      if (['answered', 'ask_doctor'].includes(input.intent) && ++s.questions >= 3) return closeExplain();
+    }
+    if (input.intent === 'unclear' || !input.intent) {
+      if (++s.misses >= 2) return s.phase === 'med' ? wrongAnswer() : s.phase === 'qa' ? closeExplain() : keypad();
+      if (!input.reply) add('noise');
+      return listen(s.phase, s.phase === 'med' ? 'teachMed' : s.phase, s.phase === 'med' ? { label: 'teach-back' } : s.phase === 'qa' ? { label: 'question' } : {});
+    }
+    if (++s.chats > 4) return s.phase === 'med' ? nextMed() : s.phase === 'qa' ? closeExplain() : keypad(); // keep the call short
+    return reask(); // answered / off topic / doctor question: back to what we were asking
+  }
 
   if (s.phase === 'flagConfirm') {
     const no = speech?.intent === 'not_taken' || input.key === '2';
     if (!no) return red(s.flag.flag, s.flag.text);
-    const back = s.flag.back;
+    s.phase = s.flag.back;
     s.flag = null;
-    return back === 'teach' ? askTeach(false) : askDose();
+    return reask();
   }
 
-  // "Spell it" / "what does it look like" / "didn't get the name": describe the tablet, then ask again.
-  const info = speech && speech.intent !== 'red_flag' && ['teach', 'dose'].includes(s.phase) && s.infos < 3 ? infoRequest(input.text) : null;
+  // ----- start -----
+  if (s.phase === 'new') {
+    if (s.type === 'explain' && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
+    if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
+    if (s.type === 'doubt') { add('doubtOpen'); return listen('qa', 'doubt', { label: 'question', timeout: 15 }); }
+    add('doseAsk');
+    return listen('dose', 'dose');
+  }
+
+  if (s.phase === 'lang') {
+    const lang = langChoice(input.text, input.key) || (input.type === 'silence' ? '' : '');
+    if (lang) { s.p.lang = lang; s.p.langConfirmed = true; effect({ kind: 'lang', lang }); add('langSet'); }
+    else if (++s.misses < 2 && input.type !== 'silence') return reask();
+    s.misses = 0;
+    add('greet'); add('intro');
+    return explainMed();
+  }
+
+  if (s.phase === 'keypad') return input.key === '1' ? taken() : input.key === '2' ? notTaken() : unclearDose('unclear even on keypad: logged for review');
+
+  // silence
+  if (input.type === 'silence') {
+    if (++s.silences > 1) return s.phase === 'med' ? (s.wrong.push(s.meds[s.i].name), nextMed()) : s.phase === 'qa' ? closeExplain() : unclearDose('no response: logged');
+    add('silence');
+    return reask();
+  }
+  // keys
+  if (input.type === 'key') {
+    if (['dose', 'confirm'].includes(s.phase)) return input.key === '1' ? taken() : input.key === '2' ? notTaken() : reask();
+    if (s.phase === 'med' && input.key === '9') return explainMedAgain();
+    if (s.phase === 'qa') return closeExplain();
+    return reask();
+  }
+  function explainMedAgain() { add('med', { med: s.meds[s.i] }); add('checkMed', { med: s.meds[s.i] }); return listen('med', 'teachMed', { label: 'teach-back' }); }
+
+  // speech: danger words first, then "spell it / which tablet", then the expected answer, else the LLM
+  if (!input.text) { if (++s.misses >= 2) return s.phase === 'med' ? wrongAnswer() : s.phase === 'qa' ? closeExplain() : keypad(); add('noise'); return listen(s.phase, s.phase === 'med' ? 'teachMed' : s.phase, s.phase === 'med' ? { label: 'teach-back' } : {}); }
+  if (speech.intent === 'red_flag') return onFlag(speech);
+  const info = s.infos < 3 ? infoRequest(input.text) : null;
   if (info) {
     s.infos++;
     const named = [...new Set(medMentions(input.text, s.meds).map(m => m.med))];
-    for (const k of named.length ? named : s.meds.map((_, k) => k)) add(info, { med: s.meds[k] });
-    return s.phase === 'teach' ? askTeach(true) : askDose();
+    const which = s.phase === 'med' && !named.length ? [s.i] : named.length ? named : s.meds.map((_, k) => k);
+    for (const k of which) add(info, { med: s.meds[k] });
+    return reask();
   }
 
-  if (s.type === 'explain') {
-    if (s.phase === 'new') {
-      add('greet'); add('intro');
-      for (const med of s.meds) add('med', { med });
-      if (s.p.plan.warnings?.length) add('warn', { warnings: s.p.plan.warnings });
-      return askTeach(true);
-    }
-    if (input.type === 'key') { for (const med of s.meds) add('med', { med }); return askTeach(true); } // any key: repeat
-    if (input.type === 'silence') { if (++s.silences > 1) return teachFail(); add('silence'); return askTeach(true); }
-    if (speech.intent === 'red_flag') return onFlag(speech);
-    if (speech.intent === 'other_person') { add('otherPerson'); effect({ kind: 'retry', minutes: 30 }); return finish('someone else answered: calling back in 30 min'); }
-    const tb = teachBack(input.text, s.meds);
-    out.say.push({ system: tb.pass ? 'Teach-back: every tablet and time correct' : `Teach-back: needs correction for ${tb.wrong.map(k => s.meds[k].name).join(', ')}` });
-    if (tb.pass) { effect({ kind: 'teach', status: 'passed' }); add('correct'); add('close'); return finish('understood (teach-back passed)'); }
-    if (s.attempt < 2) {
-      s.attempt++;
-      add('fix');
-      for (const k of tb.wrong) add('med', { med: s.meds[k] }); // correct only what was wrong
-      return askTeach(false);
-    }
-    return teachFail();
+  if (s.phase === 'med') {
+    const med = s.meds[s.i], said = timesSaid(input.text);
+    if (said.length) return med.times.every(t => said.includes(t)) && said.every(t => med.times.includes(t)) ? (add('rightShort'), nextMed()) : wrongAnswer();
+    return askLLM();
   }
-
-  // dose call
-  if (s.phase === 'new') return askDose();
-  if (s.phase === 'keypad') return input.key === '1' ? taken() : input.key === '2' ? notTaken() : unclear('unclear even on keypad: logged for review');
+  if (s.phase === 'qa') {
+    if (speech.intent === 'not_taken' && input.text.split(/\s+/).length <= 3) return closeExplain(); // "illa", "no", "nahi"
+    return askLLM();
+  }
   if (s.phase === 'confirm') {
-    if (speech?.intent === 'taken' || input.key === '1') return taken();
-    if (speech?.intent === 'not_taken' || input.key === '2') return notTaken();
+    if (speech.intent === 'taken') return taken();
+    if (speech.intent === 'not_taken') return notTaken();
     return keypad();
   }
-  if (input.type === 'key') return input.key === '1' ? taken() : input.key === '2' ? notTaken() : askDose(); // 9: repeat
-  if (input.type === 'silence') { if (++s.silences > 1) return unclear('no response: logged'); add('silence'); return askDose(); }
-  if (speech.intent === 'red_flag') return onFlag(speech);
+  // dose
   if (speech.intent === 'other_person' || speech.intent === 'not_taken') return notTaken(speech.intent);
-  if (speech.intent === 'unknown') { if (++s.misses >= 2) return keypad(); add('noise'); return listen('dose', 'dose'); }
-  if (input.conf != null && input.conf < 0.6) { add('doseConfirm'); return listen('confirm', 'yesno'); } // confirm before saving
-  return taken();
+  if (speech.intent === 'taken') {
+    if (input.conf != null && input.conf < 0.6) { add('doseConfirm'); return listen('confirm', 'yesno'); } // confirm before saving
+    return taken();
+  }
+  if (input.conf != null && input.conf < 0.5) { if (++s.misses >= 2) return keypad(); add('noise'); return listen('dose', 'dose'); }
+  return askLLM();
+}
+
+// Run one step, asking the LLM as often as the engine needs. converse(request) -> {intent, reply, ...}.
+export async function drive(s, input, converse) {
+  let out = step(s, input);
+  while (out.llm) {
+    let r;
+    try { r = await converse(out.llm); } catch { r = { intent: 'unclear' }; }
+    const next = step(s, { type: 'llm', ...r });
+    out = { say: [...out.say, ...next.say], effects: [...out.effects, ...next.effects], listen: next.listen, end: next.end, llm: next.llm };
+  }
+  return out;
 }
 
 // Every line a call might speak, so a phone call can have its audio ready before it dials.
 export function allLines(s) {
   const keys = s.type === 'explain'
-    ? ['greet', 'intro', 'teachAsk', 'tryAgain', 'fix', 'correct', 'close', 'teachFail', 'otherPerson', 'silence', 'redAction']
-    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction'];
+    ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
+    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly'];
   const lines = keys.map(k => lineFor(s, k));
-  for (const med of s.meds) lines.push(lineFor(s, 'describe', { med }), lineFor(s, 'spell', { med }));
   if (s.type === 'explain') {
-    for (const med of s.meds) lines.push(lineFor(s, 'med', { med }));
+    lines.push(lineFor(s, 'chooseLang', {}, 'ta'), lineFor(s, 'chooseLang', {}, 'hi'));
+    for (const med of s.meds) lines.push(lineFor(s, 'med', { med }), lineFor(s, 'checkMed', { med }), lineFor(s, 'fixMed', { med }));
     if (s.p.plan.warnings?.length) lines.push(lineFor(s, 'warn', { warnings: s.p.plan.warnings }));
   }
+  for (const med of s.meds) lines.push(lineFor(s, 'describe', { med }), lineFor(s, 'spell', { med }));
   for (const flag of Object.keys(FLAG_EN)) lines.push(lineFor(s, 'flagConfirm', { flag }));
   return lines;
 }

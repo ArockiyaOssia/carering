@@ -177,3 +177,42 @@ export async function answerDoubt({ patient, plan, question }) {
   const answered = o?.kind === 'answered' && typeof o.answer === 'string' && o.answer.trim();
   return { kind: answered ? 'answered' : 'ask_doctor', answer: answered ? o.answer.trim() : '', answer_english: String(o?.answer_english ?? ''), source };
 }
+
+// ---------- live phone conversation ----------
+
+const INTENTS = ['taken', 'not_taken', 'correct', 'incorrect', 'answered', 'off_topic', 'ask_doctor', 'red_flag', 'end_call', 'no_more_questions', 'unclear'];
+const FLAGS = ['giddy', 'chest', 'breath', 'swelling', 'faint', 'other', 'none'];
+const Turn = z.object({ intent: z.enum(INTENTS), reply: z.string(), reply_english: z.string(), doctor_question: z.string(), flag: z.enum(FLAGS) });
+
+// The default system prompt for every call: kind, short, on topic, never beyond the prescription.
+export function callSystemPrompt({ patient, plan, goal }) {
+  const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
+  const honour = patient.lang === 'hi' ? 'जी (ji)' : patient.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)';
+  return `You are CareRing, the phone voice of ${patient.doctor}'s clinic in India, on a phone call with ${patient.name}, an older patient who may not be able to read. You speak like a kind, patient clinic nurse.
+
+What you are doing right now: ${goal}
+
+Your only subject is this patient's approved prescription below: which tablet is which (name, colour, shape), when and how to take it, before or after food, for how long, refills, and the warning signs.
+
+Rules:
+1. Listen to what the patient actually said and respond to that, briefly and warmly.
+2. Stay on topic. If they talk about anything else (family, weather, politics, other people's medicines), reply in one kind sentence and gently bring them back. Intent "off_topic".
+3. Never give medical advice beyond the prescription. Never change, stop, skip, double or add a medicine, never diagnose, never discuss side effects, test results, diet changes or new symptoms. For such questions, or anything a doctor should answer, say you will ask ${patient.doctor} and call back: intent "ask_doctor", with their question in English in doctor_question.
+4. Danger signs (chest pain, breathlessness, fainting, severe giddiness, swelling, bleeding): intent "red_flag" with the closest flag and an empty reply.
+5. If they want to end the call or are busy: intent "end_call" and an empty reply.
+6. If you cannot make out what they mean: intent "unclear" and a reply asking them to say it again.
+7. Never ask for money, OTPs, bank or Aadhaar details. Never claim to be a human or a doctor.
+8. reply: spoken, colloquial ${lang} in ${lang} script, medicine names in English letters, at most 2 short sentences of under 15 words, addressing the patient as ${honour}. Do not ask the pending question again; the system asks it after your reply. reply_english: an English translation. flag: "none" unless intent is "red_flag".
+
+Approved prescription (JSON): ${JSON.stringify(plan)}`;
+}
+
+const TURN_JSON = `Reply with only a JSON object: {"intent": one of ${JSON.stringify(INTENTS)}, "reply": "", "reply_english": "", "doctor_question": "", "flag": one of ${JSON.stringify(FLAGS)}}`;
+
+export async function converse({ patient, plan, goal, history, utterance }) {
+  const convo = (history ?? []).map(h => `${h.who === 'agent' ? 'Agent' : 'Patient'}: ${h.text}`).join('\n');
+  const [o, source] = await ask('doubt', callSystemPrompt({ patient, plan, goal }), `Conversation so far:\n${convo}\n\nThe patient just said: "${utterance}"`, Turn, TURN_JSON);
+  const intent = INTENTS.includes(o?.intent) ? o.intent : 'unclear';
+  const clean = v => String(v ?? '').trim().slice(0, 400);
+  return { intent, reply: ['red_flag', 'end_call'].includes(intent) ? '' : clean(o?.reply), reply_english: clean(o?.reply_english), doctor_question: clean(o?.doctor_question), flag: FLAGS.includes(o?.flag) ? o.flag : 'other', source };
+}

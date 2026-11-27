@@ -74,8 +74,8 @@ let call = dose();
 let out = run(call, [sp('ம்ம் சா', 0.3), sp('எடுத்துட்டேன்', 0.45), sp('ஆமா')]); // noise, unsure "taken", confirmed
 assert.deepEqual([out.end, out.effects], ['taken', [{ kind: 'dose', status: 'taken' }]]);
 call = dose();
-out = run(call, [sp('hmm'), sp('???')]);
-assert.equal(out.listen.mode, 'keys'); // two unclear replies: keypad
+out = run(call, [sp('ம்ம்', 0.3), sp('சா', 0.3)]);
+assert.equal(out.listen.mode, 'keys'); // two unclear replies on a noisy line: keypad
 out = step(call, { type: 'key', key: '2' });
 assert.ok(out.effects.some(e => e.kind === 'retry'));
 call = dose();
@@ -86,13 +86,42 @@ assert.equal(call.phase, 'dose');
 assert.match(run(dose(), [sp('thalai suthuthu')]).end, /RED FLAG/);
 assert.deepEqual(run(dose({ retry: true }), [sp('innum illa')]).effects, [{ kind: 'dose', status: 'missed' }]);
 
+// Explain call: language first, then one tablet at a time, then doubts.
 call = startCall({ type: 'explain', p: saroja });
 out = step(call, { type: 'start' });
-assert.equal(out.say.length, 2 + meds.length + 1 + 1); // greet, intro, tablets, warning, teach-back ask
-out = step(call, sp(spokenPlan(meds, 'ta', true)));
-assert.ok(out.say.some(l => l.text?.startsWith('Glycomet')) && !out.say.some(l => l.text?.startsWith('Telma')));
-assert.equal(step(call, sp(spokenPlan(meds, 'ta'))).end, 'understood (teach-back passed)');
-assert.equal(run(startCall({ type: 'explain', p: saroja }), [{ type: 'silence' }, { type: 'silence' }]).end, 'teach-back failed: ASHA visit');
+assert.deepEqual(out.say.map(l => l.lang), ['ta', 'hi']); // asks the language in both
+out = step(call, { type: 'key', key: '2' });
+assert.ok(call.p.lang === 'hi' && out.effects.some(e => e.kind === 'lang' && e.lang === 'hi'));
+assert.equal(call.phase, 'med');
+out = step(call, sp('सुबह और रात')); // Glycomet: right
+assert.equal(call.i, 1);
+out = step(call, sp('रात')); // Telma: wrong, corrected once
+assert.ok(out.say[0].text.startsWith('नहीं जी') && call.i === 1);
+out = step(call, sp('सुबह'));
+assert.equal(call.i, 2);
+out = step(call, sp('रात')); // Atorva: right, then warnings and "any doubt?"
+assert.equal(call.phase, 'qa');
+out = step(call, sp('नहीं'));
+assert.deepEqual([out.end, out.effects[0]], ['understood every tablet', { kind: 'teach', status: 'passed' }]);
+
+// Free-form replies go to the LLM; the engine acts on its reading and asks its question again.
+const { drive } = await import('./public/flows.js');
+call = startCall({ type: 'explain', p: { ...saroja, langConfirmed: true } });
+step(call, { type: 'start' });
+out = step(call, sp('இன்னிக்கு மழை வருமா?'));
+assert.ok(out.llm && out.llm.utterance.includes('மழை'));
+out = await drive(call, sp('இன்னிக்கு மழை வருமா?'), async () => ({ intent: 'off_topic', reply: 'மழை வந்தாலும் மாத்திரை முக்கியம் அம்மா.' }));
+assert.ok(out.say[0].text.includes('மழை') && out.say[1].text.includes('எப்போ சாப்பிடுவீங்க') && call.phase === 'med');
+out = await drive(call, sp('டோஸ் கூட்டலாமா?'), async () => ({ intent: 'ask_doctor', reply: 'டாக்டர் கிட்ட கேக்கறேன்.', doctor_question: 'Can I increase the dose?' }));
+assert.ok(out.effects.some(e => e.kind === 'ticket' && e.question === 'Can I increase the dose?'));
+out = await drive(call, sp('ஃபோன் வைக்கிறீங்களா?'), async () => ({ intent: 'end_call' }));
+assert.ok(out.end.startsWith('patient wanted to end'));
+out = await drive(dose(), sp('hmm'), async () => ({ intent: 'unclear' }));
+assert.equal(out.listen.phase ?? 'dose', 'dose');
+const doubtCall = startCall({ type: 'doubt', p: saroja });
+step(doubtCall, { type: 'start' });
+assert.equal(doubtCall.phase, 'qa');
+
 for (const type of ['explain', 'dose']) for (const l of allLines(startCall({ type, p: saroja, slot: 'morning' }))) assert.ok(l.text && !/undefined/.test(l.text), l.text);
 
 // Tablet help: spelling and description, by name or colour, in any script.

@@ -25,13 +25,21 @@ flowchart LR
 | **2. Patient's phone rings** | A keypad-phone simulator rings, or a **real phone** rings through Twilio. The agent speaks natural Tamil or Hindi (Sarvam Bulbul). The patient answers by voice, keypad 1/2/9, or the demo reply chips, and the live transcript shows an English gloss, the detected intent and its confidence. |
 | **3. Clinic sees** | KPI tiles, per-patient dose history, teach-back status, red alerts, doubt tickets for the doctor, family and ASHA notifications, and the full call log. |
 
-### The six call flows
-1. **Explain call** (30 s after Approve). Explains each tablet by colour, time and food, and gives the warning signs. Then comes **teach-back**: "tell me how you'll take them". The agent corrects only the tablets the patient got wrong, at most twice, and otherwise asks the ASHA worker to visit.
-2. **Dose call** at 8 AM, 2 PM or 9 PM. Replies like "eduthutten", "saapten", "le liya" or key 1 mean *taken*. "Innum illa" or key 2 means it calls back in 30 minutes.
-3. **Doubt line**. The patient gives a missed call and gets a free call-back. The answer comes **only from the approved plan**, for example "the yellow tablet ran out, should I buy more?". Anything else, like "can I stop Glycomet?", becomes a ticket for the doctor.
-4. **Red flags**. Giddiness, chest pain, breathlessness, swelling or fainting, in any language, override everything. The agent says "go to hospital or call 108", the dashboard shows a red alert, and the family gets an SMS.
-5. **Escalation**. After two missed doses in a row, the agent calls the family contact and notifies the ASHA worker.
+### The calls are conversations
+1. **Explain call** (1 minute after Save & send). **On the first call the patient chooses the language**: Tamil or Hindi, by voice or keypad 1/2. The choice is saved for every later call. Then the agent goes **one tablet at a time**: it explains the tablet, asks "when will you take the white tablet?", checks the answer, and corrects only if it is wrong. After the warning signs it asks "any doubt?" and answers up to three questions.
+2. **Dose call** at 8 AM, 2 PM or 9 PM. Replies like "eduthutten", "le liya" or key 1 mean *taken*. "Innum illa" or key 2 means it calls back later.
+3. **Doubt line**. The patient gives a missed call, gets a free call-back, and asks anything about their tablets in their own words. Questions only a doctor should answer go to the doctor as a ticket.
+4. **Red flags**. Danger signs in any language (giddiness, chest pain, breathlessness, swelling, fainting) override everything. The agent says "go to hospital or call 108", raises a red alert, and texts the family.
+5. **Escalation**. After two missed doses in a row, the family is texted and the ASHA worker is told.
 6. **Someone else answers** ("Amma illa"). The agent shares no medical details and calls back later.
+
+**How a reply is understood.** Clear answers go through fast rules in Tamil, Hindi and English: keys, "eduthutten", times of day, danger words, "spell it", "which tablet is which". Everything else goes to the LLM with one default system prompt (`callSystemPrompt` in `llm.js`). That prompt covers anything off topic, a question, or "can you hang up?". The LLM:
+- listens to what the patient actually said and answers that, kindly and in two short sentences in their language;
+- **stays on the prescription**, steering any off-topic talk back with one warm sentence;
+- **never gives advice beyond the prescription**: dose changes, side effects, symptoms and diet questions get "I'll ask the doctor", and the question is logged for the doctor;
+- flags danger signs, ends politely if the patient is busy, and never asks for money, OTPs or ID numbers.
+
+The LLM returns an *intent* (taken, correct, off-topic, ask-doctor, end-call…) and the call engine (`public/flows.js`) decides what happens next. So the LLM makes the call feel human, but it never decides on its own to skip a dose or send an alert.
 
 ### A real voice agent, not a chatbot with a speaker
 | | Browser phone simulator | Real phone call (Twilio) |

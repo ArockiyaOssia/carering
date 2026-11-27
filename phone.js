@@ -1,7 +1,8 @@
 // Real outbound calls with Twilio: the same call engine as the simulator, spoken with Sarvam audio.
 // The patient answers by voice or keypad (1 = taken, 2 = not yet, 9 = repeat).
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { startCall, step, allLines, noAnswer } from './public/flows.js';
+import { startCall, drive, allLines, noAnswer } from './public/flows.js';
+import { converse } from './llm.js';
 import { classify } from './public/core.js';
 import { tts, prewarm } from './voice.js';
 
@@ -31,7 +32,7 @@ async function twiml(session, out) {
   for (const l of out.say) {
     if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
     session.lines.push({ who: 'agent', text: l.text, en: l.en });
-    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, s.p.lang)}.mp3`)}</Play>`; } catch { audio += `<Say>${xml(l.en)}</Say>`; }
+    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch { audio += `<Say>${xml(l.en)}</Say>`; }
   }
   session.effects.push(...out.effects);
   let body;
@@ -82,7 +83,8 @@ export async function placeCall(base, { p, type, slot, retry }, onDone) {
   const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
-  await prewarm(allLines(s).map(l => l.text), p.lang);
+  const lines = allLines(s);
+  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang);
   // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
   const body = new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` });
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
@@ -100,6 +102,12 @@ export async function placeCall(base, { p, type, slot, retry }, onDone) {
   session.status = 'dialing';
   return id;
 }
+
+// The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit still has room for the audio.
+const talk = s => req => Promise.race([
+  converse({ patient: { name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor }, plan: s.p.plan, ...req }),
+  new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
+]);
 
 // Twilio webhooks. Returns [status, contentType, body].
 // Form bodies can be decoded with or without turning '+' into a space; Twilio signs the original values.
@@ -123,7 +131,7 @@ export async function webhook(route, id, url, raw, signature) {
   const { s } = session;
   if (route === 'voice') {
     session.status = 'in call';
-    return [200, 'text/xml', await twiml(session, step(s, { type: 'start' }))];
+    return [200, 'text/xml', await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
     const input = params.Digits ? { type: 'key', key: params.Digits }
@@ -131,7 +139,7 @@ export async function webhook(route, id, url, raw, signature) {
         : { type: 'silence' };
     if (input.type === 'speech') session.lines.push({ who: 'patient', text: input.text, conf: input.conf, intent: classify(input.text).intent, via: 'phone' });
     else session.lines.push(input.type === 'key' ? { who: 'patient', text: `Pressed ${input.key}`, intent: 'keypad' } : { who: 'system', text: 'Silence' });
-    return [200, 'text/xml', await twiml(session, step(s, input))];
+    return [200, 'text/xml', await twiml(session, await drive(s, input, talk(s)))];
   }
   // status callback
   const st = params.CallStatus;

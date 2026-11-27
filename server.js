@@ -4,7 +4,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePlan, answerDoubt, llmName } from './llm.js';
+import { parsePlan, answerDoubt, converse, llmName } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, liveCalls } from './phone.js';
 import { db, save, reset, patient, savePrescription, recordCall, dueJobs } from './store.js';
@@ -87,7 +87,9 @@ setInterval(async () => {
   }
 }, 5000).unref();
 
-const AI = { '/api/parse': b => parsePlan(String(b.text ?? '').slice(0, 5000)), '/api/doubt': b => answerDoubt({ patient: b.patient ?? {}, plan: b.plan ?? {}, question: String(b.question ?? '').slice(0, 1000) }) };
+const AI = {
+  '/api/converse': b => converse({ patient: b.patient ?? {}, plan: b.plan ?? {}, goal: String(b.goal ?? '').slice(0, 600), history: (Array.isArray(b.history) ? b.history : []).slice(-8).map(h => ({ who: h.who === 'agent' ? 'agent' : 'patient', text: String(h.text ?? '').slice(0, 300) })), utterance: String(b.utterance ?? '').slice(0, 500) }),
+  '/api/parse': b => parsePlan(String(b.text ?? '').slice(0, 5000)), '/api/doubt': b => answerDoubt({ patient: b.patient ?? {}, plan: b.plan ?? {}, question: String(b.question ?? '').slice(0, 1000) }) };
 
 async function route(req, res, url) {
   const { pathname } = url;
@@ -114,7 +116,7 @@ async function route(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/calls/report') { // a call played in the browser simulation
     const b = await readJson(req);
     if (!patient(String(b.pid))) return send(res, 400, { error: 'unknown patient' });
-    const effects = (Array.isArray(b.effects) ? b.effects : []).filter(e => ['dose', 'teach', 'asha', 'alert', 'retry', 'ticket'].includes(e?.kind)).slice(0, 10);
+    const effects = (Array.isArray(b.effects) ? b.effects : []).filter(e => ['dose', 'teach', 'asha', 'alert', 'retry', 'ticket', 'lang'].includes(e?.kind)).slice(0, 10);
     const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 80).map(l => ({ who: String(l.who), text: String(l.text).slice(0, 400), en: l.en ? String(l.en).slice(0, 400) : undefined, intent: l.intent ? String(l.intent) : undefined }));
     await recordCall({ pid: String(b.pid), type: ['explain', 'doubt'].includes(b.type) ? b.type : 'dose', slot: SLOTS.includes(b.slot) ? b.slot : null, retry: Boolean(b.retry), title: String(b.title ?? '').slice(0, 80), lines, outcome: String(b.outcome ?? '').slice(0, 120), effects, channel: 'simulator', jobId: b.jobId ? String(b.jobId) : null });
     return send(res, 200, { ok: true });
@@ -143,7 +145,7 @@ async function route(req, res, url) {
   }
   if (req.method === 'POST' && pathname === '/api/stt') {
     const lang = url.searchParams.get('lang');
-    if (!voiceReady() || !LANGS.includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
+    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
     const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
     try { return send(res, 200, await stt(audio, lang)); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }

@@ -73,6 +73,7 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   for (const e of effects) {
     if (e.kind === 'dose') { db.doses.push({ pid, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
     else if (e.kind === 'teach') p.teach = e.status;
+    else if (e.kind === 'lang' && ['ta', 'hi'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
     else if (e.kind === 'asha') db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: e.text, at, status: 'listed' });
     else if (e.kind === 'retry') schedule(pid, type, at + RETRY_MS, slot, true);
     else if (e.kind === 'alert') {

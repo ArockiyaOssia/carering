@@ -1,8 +1,8 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
 // 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
 // When no Twilio key is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, spokenPlan, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
-import { startCall, step, noAnswer, allLines } from './flows.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 
 const SPEECH = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
@@ -107,7 +107,8 @@ async function speak(text, lang, bargeIn = false) {
     return 'done';
   } finally { $('#simScreen').classList.remove('speaking'); }
 }
-const prewarm = (lines, lang) => { if (cfg().voice) post('/api/prewarm', { texts: lines.map(l => l.text), lang }).catch(() => {}); };
+// Generate a call's audio ahead of time, each line in its own language.
+const prewarm = lines => { if (cfg().voice) for (const lang of new Set(lines.map(l => l.lang))) post('/api/prewarm', { texts: lines.filter(l => l.lang === lang).map(l => l.text), lang }).catch(() => {}); };
 
 // ---------- microphone: echo cancellation, noise suppression, VAD, Sarvam speech-to-text ----------
 
@@ -572,7 +573,7 @@ $('#view-followups').addEventListener('click', async e => {
   if (!b) return;
   if (b.dataset.answer) { await post('/api/tickets/answer', { index: Number(b.dataset.answer) }); return refresh(); }
   if (b.dataset.play) { const j = S.jobs.find(x => x.id === b.dataset.play); if (j) enqueue(() => runSimCall(patient(j.pid), j.type, j.slot, j.retry, j.id)); return; }
-  if (b.dataset.doubt) return enqueue(() => doubtLine(patient(b.dataset.doubt)));
+  if (b.dataset.doubt) return enqueue(() => runSimCall(patient(b.dataset.doubt), 'doubt'));
   if (b.dataset.sim) return enqueue(() => runSimCall(patient(b.dataset.sim), 'explain', null));
   if (b.dataset.call) {
     const p = patient(b.dataset.pid), slot = b.dataset.slot ?? null;
@@ -670,20 +671,20 @@ function addLine(call, who, text, extra = {}) {
   div.scrollIntoView({ block: 'nearest' });
 }
 
-async function agentSays(call, p, text, en, bargeIn = false) {
+async function agentSays(call, p, text, en, bargeIn = false, lang = p.lang) {
   addLine(call, 'agent', text, { en });
-  return speak(text, p.lang, bargeIn);
+  return speak(text, lang, bargeIn);
 }
 // Says the lines in order; stops early if the patient interrupts (barge-in).
 async function sayAll(call, p, items, bargeIn = false) {
   for (const l of items) {
     if (l.system) { addLine(call, 'system', l.system); continue; }
-    if (await agentSays(call, p, l.text, l.en, bargeIn) === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
+    if (await agentSays(call, p, l.text, l.en, bargeIn, l.lang ?? p.lang) === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
     await wait(150); // natural pause between sentences
   }
 }
 async function hear(call, p, listen = {}) {
-  const r = await listenReply(p.lang, { keysOnly: listen.mode === 'keys', timeout: (listen.timeout ?? 9) * 1000 });
+  const r = await listenReply(listen.sttLang ?? p.lang, { keysOnly: listen.mode === 'keys', timeout: (listen.timeout ?? 9) * 1000 });
   if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? (infoRequest(r.text) ? 'tablet help' : classify(r.text).intent), via: r.via });
   else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
   else addLine(call, 'system', 'Silence');
@@ -700,78 +701,49 @@ async function report(call, s, out, jobId = null) {
   refresh();
 }
 
-// Explain and dose calls: the shared engine in flows.js decides; this loop speaks and listens.
+// Every call type runs the shared engine in flows.js: clear replies by rules, everything else through the LLM.
 async function runSimCall(p, type, slot = null, retry = false, jobId = null) {
   const s = startCall({ type, p, slot, retry });
-  prewarm(allLines(s), p.lang);
+  prewarm(allLines(s));
   const call = openSim(p, callName({ type, slot, retry }));
+  if (type === 'doubt') { simUI('waiting'); addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`); await wait(3000); }
   let out;
   if (!(await ringWithRetry(p, call))) out = { say: [], ...noAnswer(s) };
   else {
     await ensureMic();
-    out = step(s, { type: 'start' });
+    const talk = converser(s, call);
+    out = await drive(s, { type: 'start' }, talk);
     for (;;) {
-      await sayAll(call, p, out.say, !out.end);
+      await sayAll(call, s.p, out.say, !out.end);
       if (out.end) break;
-      setChips(out.listen.chips ? CHIPS[out.listen.chips](p) : []);
-      out = step(s, await hear(call, p, out.listen));
+      setChips(out.listen.chips && CHIPS[out.listen.chips] ? CHIPS[out.listen.chips](s.p, s) : []);
+      out = await drive(s, await hear(call, s.p, out.listen), talk);
     }
   }
   return report(call, s, out, jobId);
 }
 
-// Doubt line: the patient gives a missed call; the clinic calls back and answers only from the plan.
-async function doubtLine(p) {
-  const call = openSim(p, 'Doubt line: missed call, free call-back');
-  simUI('waiting');
-  addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`);
-  await wait(3000);
-  const s = { type: 'doubt', slot: null, retry: false };
-  if (!(await ring(p, call))) return report(call, s, { end: 'call-back not answered', effects: [] });
-  await ensureMic();
-  const say = (key, ctx = {}) => agentSays(call, p, ...Object.values(line(p.lang, key, { p, doctor: p.doctor, ...ctx })));
-  await agentSays(call, p, ...Object.values(line(p.lang, 'doubtOpen', { p, doctor: p.doctor })), true);
-  setChips(CHIPS.doubt(p));
-  let r = await hear(call, p, { label: 'question', timeout: 15 });
-  if (r.type !== 'speech') { await say('silence'); r = await hear(call, p, { label: 'question', timeout: 15 }); }
-  if (r.type !== 'speech' || !r.text) { await say('bye'); return report(call, s, { end: 'no question heard', effects: [] }); }
-  setChips([]);
-  const c = classify(r.text);
-  if (c.intent === 'red_flag') {
-    let yes = true;
-    if ((r.conf != null && r.conf < 0.6) || c.hits.some(h => h.intent === 'not_taken')) {
-      await say('flagConfirm', { flag: c.flag });
-      setChips(CHIPS.yesno(p));
-      const a = await hear(call, p, { timeout: 8 });
-      yes = !((a.type === 'speech' && classify(a.text).intent === 'not_taken') || a.key === '2');
+// The LLM turn: /api/converse, or the offline plan rules when no AI key is set.
+function converser(s, call) {
+  return async req => {
+    addLine(call, 'system', 'Understanding the reply…');
+    try {
+      const r = await post('/api/converse', { patient: { name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor }, plan: s.p.plan, ...req });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      call.lines.at(-1).text = `Understood as: ${j.intent.replace('_', ' ')} (${j.source})`;
+      $('#transcript').lastElementChild.textContent = call.lines.at(-1).text;
+      return j;
+    } catch {
+      if (s.phase !== 'qa') return { intent: 'unclear' };
+      const d = classifyDoubt(req.utterance, s.p.plan.medicines);
+      if (d.kind === 'refill') return { intent: 'answered', ...asReply(line(s.p.lang, 'refill', { p: s.p, doctor: s.p.doctor, med: d.med })) };
+      if (d.kind === 'timing') return { intent: 'answered', ...asReply(line(s.p.lang, 'med', { p: s.p, med: d.med })) };
+      return { intent: 'ask_doctor', doctor_question: req.utterance, ...asReply(line(s.p.lang, 'offPlan', { p: s.p, doctor: s.p.doctor })) };
     }
-    if (yes) { await say('redAction'); return report(call, s, { end: `RED FLAG: ${FLAG_EN[c.flag]}`, effects: [{ kind: 'alert', flag: c.flag, text: r.text }] }); }
-  }
-  const thinking = say('checking'); // fill the silence while the plan is checked
-  const ans = await answerDoubt(p, r.text);
-  await thinking;
-  if (ans) for (const l of ans.lines) await agentSays(call, p, l.text, l.en);
-  else await say('offPlan');
-  await say('bye');
-  return report(call, s, ans ? { end: `answered from the prescription (${ans.source})`, effects: [] } : { end: 'sent to the doctor as a doubt', effects: [{ kind: 'ticket', question: r.text }] });
+  };
 }
-
-// Returns { lines: [{text, en}], source } or null (goes to the doctor).
-async function answerDoubt(p, question) {
-  const d = classifyDoubt(question, p.plan.medicines);
-  // Spelling and "what does it look like" come straight from the plan, letter-exact.
-  if (d.kind === 'spell' || d.kind === 'describe') return { lines: d.meds.map(med => line(p.lang, d.kind, { p, med })), source: 'prescription' };
-  try {
-    const r = await post('/api/doubt', { patient: { name: p.name, lang: p.lang, gender: p.gender, doctor: p.doctor }, plan: p.plan, question });
-    if (!r.ok) throw new Error(r.status);
-    const a = await r.json();
-    if (a.kind === 'answered' && a.answer) return { lines: [{ text: a.answer, en: a.answer_english }], source: a.source };
-  } catch { /* AI unavailable: the rules below still answer plan questions */ }
-  // The AI can be over-cautious; a clear refill or timing question about a listed tablet is still answered from the plan.
-  if (d.kind === 'refill') return { lines: [line(p.lang, 'refill', { p, doctor: p.doctor, med: d.med })], source: 'prescription' };
-  if (d.kind === 'timing') return { lines: [line(p.lang, 'med', { p, med: d.med })], source: 'prescription' };
-  return null;
-}
+const asReply = l => ({ reply: l.text, reply_english: l.en });
 
 // ---------- reply chips: stand-ins for what the patient says, for demos without a microphone ----------
 
@@ -783,7 +755,21 @@ function setChips(list) {
 const chip = (text, gloss, extra = {}) => ({ text, label: `${text} · ${gloss}`, ...extra });
 const tablet = (m, lang) => (COLOURS[m.colour] ? (lang === 'hi' ? `${COLOURS[m.colour].hi} गोली` : `${COLOURS[m.colour].ta} மாத்திரை`) : m.name);
 const noise = p => ({ text: p.lang === 'hi' ? 'हम्म… ले…' : 'ம்ம்… சா…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' });
+const timesTa = { morning: 'காலையில', afternoon: 'மதியம்', night: 'ராத்திரி' }, timesHi = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
+const otherTimes = t => SLOTS.filter(x => !t.includes(x)).slice(0, 1);
 const CHIPS = {
+  lang: () => [chip('தமிழ்', 'Tamil'), chip('हिंदी', 'Hindi')],
+  teachMed: (p, s) => {
+    const m = s.meds[s.i], hi = p.lang === 'hi', say = t => t.map(x => (hi ? timesHi : timesTa)[x]).join(hi ? ' और ' : ' ');
+    return [chip(say(m.times), 'right answer'), chip(say(otherTimes(m.times)), 'wrong answer'),
+      hi ? chip('दो बार, खाने के बाद', 'free answer') : chip('ரெண்டு வேளை, சாப்பாட்டுக்கு அப்புறம்', 'free answer'),
+      hi ? chip('इसका नाम समझ नहीं आया', "didn't get the name") : chip('பேர் புரியல', "didn't get the name"),
+      hi ? chip('सब ले लिया, फ़ोन रख दूँ?', 'wants to hang up') : chip('நான் எல்லாத்தையும் சாப்பிட்டுட்டேன், ஃபோன் வைக்கிறீங்களா?', 'wants to hang up'),
+      hi ? chip('आज बारिश होगी क्या?', 'off topic') : chip('இன்னிக்கு மழை வருமா?', 'off topic')];
+  },
+  qa: p => (p.lang === 'hi'
+    ? [chip('नहीं, कोई सवाल नहीं', 'no doubts'), chip('शुगर ज़्यादा है, दवाई बढ़ा दूँ?', 'doctor question'), chip('गुलाबी गोली खाने से पहले लूँ?', 'tablet question'), chip('आज बारिश होगी क्या?', 'off topic')]
+    : [chip('இல்ல', 'no doubts'), chip('சுகர் அதிகமா இருக்கு, Glycomet டோஸ் கூட்டலாமா?', 'doctor question'), chip('மஞ்சள் மாத்திரை சாப்பாட்டுக்கு முன்னாடியா?', 'tablet question'), chip('இன்னிக்கு மழை வருமா?', 'off topic')]),
   yesno: p => (p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]),
   dose: p => (p.lang === 'hi'
     ? [chip('हाँ जी, ले ली', 'took it'), chip('ले ली', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('अभी नहीं', 'not yet'),
@@ -791,12 +777,6 @@ const CHIPS = {
     : [chip('எடுத்துட்டேன்', 'took it'), chip('எடுத்துட்டேன்', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('இன்னும் இல்ல', 'not yet'),
       chip(p.gender === 'M' ? 'ஐயா இல்ல, வெளிய போயிருக்காங்க' : 'அம்மா இல்ல, வெளிய போயிருக்காங்க', 'someone else answers'),
       chip('தலை சுத்துது', 'feeling giddy', { kind: 'red' }), chip('பேர் புரியல, ஸ்பெல்லிங் சொல்லுங்க', 'spell the name'), noise(p)]),
-  teach: p => [
-    chip(spokenPlan(p.plan.medicines, p.lang), 'all correct'),
-    chip(spokenPlan(p.plan.medicines, p.lang, true), 'one mistake'),
-    p.lang === 'hi' ? chip('कौन सी गोली कैसी है?', 'which tablet is which?') : chip('எந்த மாத்திரை எப்படி இருக்கும்?', 'which tablet is which?'),
-    p.lang === 'hi' ? chip('सीने में दर्द है', 'chest pain', { kind: 'red' }) : chip('நெஞ்சு வலிக்குது', 'chest pain', { kind: 'red' }),
-  ],
   doubt: p => {
     const [m0] = p.plan.medicines;
     const m1 = p.plan.medicines[1] ?? m0, m2 = p.plan.medicines[2] ?? m0;
