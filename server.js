@@ -91,8 +91,22 @@ const AI = {
   '/api/converse': b => converse({ patient: b.patient ?? {}, plan: b.plan ?? {}, goal: String(b.goal ?? '').slice(0, 600), history: (Array.isArray(b.history) ? b.history : []).slice(-8).map(h => ({ who: h.who === 'agent' ? 'agent' : 'patient', text: String(h.text ?? '').slice(0, 300) })), utterance: String(b.utterance ?? '').slice(0, 500) }),
   '/api/parse': b => parsePlan(String(b.text ?? '').slice(0, 5000)), '/api/doubt': b => answerDoubt({ patient: b.patient ?? {}, plan: b.plan ?? {}, question: String(b.question ?? '').slice(0, 1000) }) };
 
+// Routes that spend API credits get a per-visitor budget, so a public demo link can't be drained.
+// shortcut: in-memory and per instance; move to a shared store if this ever runs on several servers.
+const PAID = new Set(['/api/converse', '/api/parse', '/api/doubt', '/api/tts', '/api/stt', '/api/prewarm', '/api/calls/now']);
+const BUDGET = 300, WINDOW_MS = 10 * 60_000, hits = new Map();
+function overBudget(req, now = Date.now()) {
+  // The proxy in front (Render, Cloudflare) appends the real client address last.
+  const ip = String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim() || req.socket.remoteAddress;
+  if (hits.size > 10_000) hits.clear();
+  const h = hits.get(ip);
+  if (!h || now - h.since > WINDOW_MS) { hits.set(ip, { since: now, n: 1 }); return false; }
+  return ++h.n > BUDGET;
+}
+
 async function route(req, res, url) {
   const { pathname } = url;
+  if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
   if (host && !/^(localhost|127\.|\[::1\])/.test(host)) seenBase = `https://${host}`;
   const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });

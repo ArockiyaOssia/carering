@@ -1,0 +1,214 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CareRing pitch deck</title>
+<style>
+  @page { size: 13.333in 7.5in; margin: 0; }
+  :root { --bg: #f5f3ee; --ink: #14202e; --muted: #5b6575; --line: #e6e1d6; --brand: #0f766e; --brand-soft: #e0f4f1; --night: #0f1724; --crit: #a3201f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Segoe UI", system-ui, "Nirmala UI", sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .slide { width: 13.333in; height: 7.5in; padding: 0.6in 0.75in; page-break-after: always; break-after: page; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .eyebrow { font-size: 13pt; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--brand); margin: 0 0 8px; }
+  h1 { font-size: 34pt; line-height: 1.1; margin: 0 0 18px; letter-spacing: -.01em; }
+  h2 { font-size: 17pt; margin: 0 0 8px; }
+  p, li { font-size: 15pt; line-height: 1.42; margin: 0 0 8px; }
+  ul { margin: 0; padding-left: 1.1em; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; gap: 18px; flex: 1; align-content: start; }
+  .g2 { grid-template-columns: 1fr 1fr; } .g3 { grid-template-columns: 1fr 1fr 1fr; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 22px; }
+  .card p, .card li { font-size: 13.5pt; }
+  .num { font-size: 30pt; font-weight: 800; color: var(--brand); line-height: 1; margin-bottom: 6px; }
+  .foot { position: absolute; bottom: 0.32in; left: 0.75in; right: 0.75in; display: flex; justify-content: space-between; font-size: 10pt; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 11px; border-bottom: 1px solid var(--line); font-size: 10.5pt; line-height: 1.3; }
+  th { background: var(--brand-soft); font-size: 11pt; }
+  .cover { background: var(--night); color: #fff; justify-content: center; }
+  .cover h1 { font-size: 54pt; margin-bottom: 12px; }
+  .cover .tag { font-size: 24pt; color: #9ee7dc; margin-bottom: 36px; }
+  .cover p { color: #cbd5e1; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .step b { display: block; font-size: 16pt; margin-bottom: 6px; }
+  .quote { border-left: 4px solid var(--brand); padding: 6px 16px; background: #fff; border-radius: 0 12px 12px 0; }
+  .red { color: var(--crit); font-weight: 700; }
+</style>
+</head>
+<body>
+
+<section class="slide cover">
+  <p class="eyebrow" style="color:#5eead4">Scaler × Wispr Flow · India Runs on Voice · Round 2</p>
+  <h1>CareRing</h1>
+  <p class="tag">The doctor speaks the prescription. The patient's phone rings.</p>
+  <p>Voice-first medicine follow-up for patients who can't read their prescription. The doctor dictates instead of writing. An AI voice agent then calls the patient's ordinary keypad phone in Tamil or Hindi: it explains every tablet, calls at each dose time, answers doubts, and alerts family when something goes wrong.</p>
+  <p style="margin-top:24px">Team virumans · Code: github.com/ArockiyaOssia/carering</p>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">The problem</p>
+  <h1>The prescription is the weakest link in Indian chronic care</h1>
+  <div class="grid g2">
+    <div>
+      <ul>
+        <li>In a two-minute OPD consult, the doctor writes in English shorthand: "Glycomet 500 BD after food, Atorva 10 HS".</li>
+        <li>Most chronic patients are older, many can't read English, and they go home and guess which tablet goes when.</li>
+        <li>Nobody knows a dose was missed until the next crisis: a stroke, kidney damage, an emergency visit.</li>
+        <li>Families in other cities call every night to ask "did you take your tablet?". ASHA workers visit homes without knowing who needs help.</li>
+        <li>Many of these patients use basic keypad phones, so apps and WhatsApp bots never reach them.</li>
+      </ul>
+    </div>
+    <div class="grid" style="gap:14px">
+      <div class="card"><div class="num">36.8%</div><p>of outpatients poorly understood their prescription (2025 study, eastern India).</p></div>
+      <div class="card"><div class="num">75.2%</div><p>of patients in a Delhi study couldn't read English, the language prescriptions are written in.</p></div>
+      <div class="card"><div class="num">~50%</div><p>average adherence to long-term medicines (WHO, Adherence to Long-Term Therapies).</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>CareRing</span><span>Problem</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">The solution</p>
+  <h1>Speak once. The phone does the follow-up.</h1>
+  <div class="steps">
+    <div class="card step"><b>1. The doctor speaks</b><p>The doctor dictates the prescription with Wispr Flow, or the built-in mic, in normal clinical shorthand. CareRing turns it into one card per tablet: colour, shape, times, food, days and warning signs. Anything missing, such as the phone number, it asks for out loud. Anything unclear blocks sending: it never guesses.</p></div>
+    <div class="card step"><b>2. Save &amp; send</b><p>One click saves the plan, texts it to the pharmacy so they can hand over the right tablets, and schedules every call: the explain call within minutes and a dose call at 8 AM, 2 PM or 9 PM as prescribed. The server places the calls on time, even when no browser is open.</p></div>
+    <div class="card step"><b>3. The patient's phone rings</b><p>A natural Tamil or Hindi voice explains each tablet and asks the patient to say it back. It then calls at each dose time, answers doubts from a free missed call, and on any danger sign tells the patient to go to hospital or call 108 and texts the family.</p></div>
+  </div>
+  <p class="quote" style="margin-top:22px">No smartphone, app, internet or reading needed on the patient's side. Just a phone call.</p>
+  <div class="foot"><span>CareRing</span><span>Solution</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">How a call works</p>
+  <h1>A conversation, not a recorded message</h1>
+  <div class="grid g2">
+    <div class="card">
+      <h2>The calls</h2>
+      <ul>
+        <li><b>Explain call.</b> On the first call the patient picks Tamil or Hindi, by voice or keypad, and the choice is saved. Then one tablet at a time: "When will you take the white tablet?" It checks the answer and corrects only what was wrong.</li>
+        <li><b>Dose calls.</b> "Eduthutten", "le liya" or key 1 means taken. "Innum illa" or key 2 means it calls back later.</li>
+        <li><b>Doubt line.</b> A free missed call gets a call-back to ask anything about the tablets.</li>
+        <li><b>Escalation.</b> Two missed doses in a row: the family is texted and the ASHA worker is told.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Safe by design</h2>
+      <ul>
+        <li>Clear replies go through fast rules in Tamil, Hindi and English. Everything else goes to an LLM with one strict system prompt.</li>
+        <li>It stays on the prescription and steers off-topic talk back. It never advises beyond the doctor's plan: dose changes and symptoms become a question for the doctor.</li>
+        <li><span class="red">Danger signs</span> (giddiness, chest pain, breathlessness, swelling) override everything, in any language. "No chest pain" asks a confirming question instead of a false alarm.</li>
+        <li>Real voice-agent basics: barge-in, voice activity detection, noise handling, keypad fallback, and "can you hear me?" on silence.</li>
+        <li>If the patient can't read the tablet name, it describes the colour and shape, or spells it.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>CareRing</span><span>Product</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">Our users</p>
+  <h1>Who it is for, and how many</h1>
+  <div class="grid g3" style="flex:none">
+    <div class="card"><div class="num">10 crore+</div><p><b>People with diabetes</b> in India, and over <b>30 crore with high BP</b> (ICMR-INDIAB, 2023). Most take tablets every day for life.</p></div>
+    <div class="card"><div class="num">~25 crore</div><p><b>Keypad-phone users</b>, mostly older and rural, whom app-based health tools can't reach.</p></div>
+    <div class="card"><div class="num">~10 lakh</div><p><b>ASHA workers</b> who can visit the patients who actually need help instead of every house.</p></div>
+  </div>
+  <table style="margin-top:18px">
+    <tr><th style="width:22%">User</th><th>What they get</th><th style="width:30%">Who pays</th></tr>
+    <tr><td>Patient (primary)</td><td>Understands every tablet in their own language, on the phone they already have</td><td>Nothing</td></tr>
+    <tr><td>Doctor and clinic</td><td>20-second spoken prescription, adherence and doubts on one screen</td><td>Clinics and hospitals, per active patient</td></tr>
+    <tr><td>Pharmacy</td><td>The prescription as a clear text message; refill reminders</td><td>Pharmacy chains (refill revenue)</td></tr>
+    <tr><td>Family, ASHA, state NCD programme</td><td>Alerts and a visit list instead of daily guesswork</td><td>Government NCD programmes, insurers, CSR</td></tr>
+  </table>
+  <div class="foot"><span>CareRing</span><span>Users and market</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">What it depends on</p>
+  <h1>Every dependency has a fallback that is already built</h1>
+  <table>
+    <tr><th style="width:15%">Dependency</th><th style="width:22%">Used for</th><th>If it gets costly</th><th>If it stops</th></tr>
+    <tr><td><b>Wispr Flow</b></td><td>Doctor dictation on the desktop</td><td>Built-in mic dictation with Sarvam speech-to-text</td><td>Same built-in mic, or typing. The plan format doesn't change.</td></tr>
+    <tr><td><b>Sarvam Bulbul</b> (text-to-speech)</td><td>Natural Tamil and Hindi voice</td><td>Every line is cached as audio, so a template line is paid for once. Cost falls as patients grow.</td><td>Browser voices in the simulator, Twilio's voice on calls, or open-source Indic TTS (AI4Bharat) self-hosted</td></tr>
+    <tr><td><b>Sarvam Saaras / Twilio</b> (speech-to-text)</td><td>Understanding the patient</td><td>Rules first; the keypad answers most dose calls</td><td>Keypad 1 / 2 / 9 always works on any phone</td></tr>
+    <tr><td><b>LLM</b>: Groq gpt-oss-120b, Gemini Flash-Lite, Cerebras, OpenRouter, Sarvam-105B, Claude (optional)</td><td>Structuring dictation; free-form replies on calls</td><td>Rules handle clear replies before any LLM call. Keys rotate across five providers on rate limits. gpt-oss is open weights and can be self-hosted.</td><td>The offline rules engine runs the whole call in Tamil, Hindi and English. Calls still work, just less chatty.</td></tr>
+    <tr><td><b>Twilio</b> (calls and SMS)</td><td>Real phone calls, pharmacy and family SMS</td><td>Indian providers (Exotel, Plivo) at Indian per-minute rates</td><td>Swap provider: the call engine is separate from the phone layer</td></tr>
+    <tr><td><b>Hosting</b></td><td>Server and scheduler</td><td>Runs on any Docker host; tiny (Node, no database server)</td><td>One command, <code>docker compose up</code>, on any machine</td></tr>
+  </table>
+  <p class="muted" style="margin-top:12px">The app starts with no keys at all and shows which ones are not set.</p>
+  <div class="foot"><span>CareRing</span><span>Dependencies</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">Cost to run</p>
+  <h1>About the price of one strip of tablets, per patient per month</h1>
+  <div class="grid g2">
+    <div class="card">
+      <h2>Per patient per month (estimate)</h2>
+      <ul>
+        <li>1 explain call (about 3 minutes) and about 2 dose calls a day of 30–40 seconds: about <b>40–45 minutes</b> of calls.</li>
+        <li>Telephony at bulk Indian rates is the main cost, roughly <b>₹25–45</b>.</li>
+        <li>Voice: near zero, because template lines are cached.</li>
+        <li>LLM: only unclear replies reach it, a few paise per call on today's models.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>How it pays</h2>
+      <ul>
+        <li>Clinics and hospitals: a monthly fee per active patient (target about ₹99).</li>
+        <li>Pharmacy chains: refill reminders bring patients back.</li>
+        <li>State NCD programmes and insurers: fewer emergency admissions from missed BP and sugar tablets.</li>
+        <li>The patient never pays and never installs anything.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="muted">Estimates for planning; the pilot measures the real minutes per patient.</p>
+  <div class="foot"><span>CareRing</span><span>Cost</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">Launch plan</p>
+  <h1>One clinic first, then the state programme</h1>
+  <div class="grid g3">
+    <div class="card"><h2>December 2026: get ready</h2><ul><li>Indian caller ID (Exotel or Plivo) that patients save as "Doctor clinic"</li><li>DLT-registered SMS templates</li><li>Spoken consent on the first call, data handling under the DPDP Act</li><li>Pilot protocol agreed with the clinic</li></ul></div>
+    <div class="card"><h2>Jan–Feb 2027: pilot</h2><ul><li>One NCD clinic in Tamil Nadu (Madurai), 400 patients, 60 days</li><li>Targets: 90% pass teach-back on the first call; 80% of doses confirmed, cross-checked by ASHA pill counts; better BP and sugar control than a comparison group; under 30 seconds of doctor time per prescription</li></ul></div>
+    <div class="card"><h2>Mar–Dec 2027: grow</h2><ul><li>20 clinics and their pharmacies in Tamil Nadu</li><li>A Hindi-speaking partner clinic</li><li>Tamil Nadu's home-delivery NCD programme (Makkalai Thedi Maruthuvam), then other states</li><li>e-prescription link with ABDM (ABHA)</li></ul></div>
+  </div>
+  <p class="quote" style="margin-top:18px"><b>Risks we plan for:</b> medical safety (the doctor approves every plan, and the agent never advises beyond it), privacy (consent, minimal data, no details shared with whoever else answers the phone), and telecom rules (Indian numbers and DLT templates).</p>
+  <div class="foot"><span>CareRing</span><span>Launch plan</span></div>
+</section>
+
+<section class="slide">
+  <p class="eyebrow">Built and working</p>
+  <h1>Not a mock-up</h1>
+  <div class="grid g2">
+    <div class="card">
+      <ul>
+        <li>Voice dictation becomes a structured plan; missing details are asked for out loud.</li>
+        <li>Save &amp; send texts the pharmacy and schedules every call on the server.</li>
+        <li>Real Twilio calls tested end to end: Tamil audio, Tamil speech recognition, barge-in, silence handling and retries.</li>
+        <li>Conversational calls with the language chosen on the first call, the off-topic redirect, doctor tickets and red-flag alerts.</li>
+        <li>Clinic dashboard: doses, teach-back status, alerts, doubt tickets, family and ASHA messages, the full call log.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <ul>
+        <li>About 2,900 lines of our own code: a Node server with no framework, one call engine shared by the simulator and real calls.</li>
+        <li>Automated tests cover parsing, intents in three scripts, teach-back, whole conversations and Twilio signatures.</li>
+        <li><code>docker compose up --build</code> starts it with no keys.</li>
+        <li>Public code: github.com/ArockiyaOssia/carering</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>CareRing</span><span>Proof</span></div>
+</section>
+
+<section class="slide cover">
+  <h1 style="font-size:44pt">India runs on voice.<br>So should its prescriptions.</h1>
+  <p class="tag" style="font-size:20pt">CareRing: the doctor speaks, the patient's phone rings, and nobody has to read.</p>
+  <p>Team virumans · github.com/ArockiyaOssia/carering</p>
+</section>
+
+</body>
+</html>

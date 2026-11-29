@@ -86,6 +86,9 @@ npm test                  # parsing, intents, teach-back, whole conversations, T
 
 Without any keys, everything still runs on offline rules and the browser's voices. Use Microsoft Edge in that case, because Chrome has no Tamil voice.
 
+### Host it free (live link)
+`render.yaml` deploys the same Dockerfile to Render's free plan: open `https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering`, paste the keys you want (all optional), and deploy. The free plan sleeps after 15 idle minutes, so the first visit can take about a minute to wake up. Real phone calls stay off on the hosted demo; the phone simulator runs the same call engine.
+
 ### Real phone calls
 Twilio has to reach your laptop, so the app needs a public HTTPS URL:
 1. Install the free tunnel: `winget install --id Cloudflare.cloudflared`
@@ -98,8 +101,8 @@ On a real call the patient answers with the keypad (1 = taken, 2 = not yet, 9 = 
 ## How it's built
 - `public/core.js`: language logic. Covers the shorthand parser (OD/BD/TDS/HS/AC/PC), Tamil and Devanagari transliteration, intent lists, teach-back checking and the Tamil/Hindi call scripts.
 - `public/flows.js`: **one call engine** (a small state machine) used by both the browser simulator and real Twilio calls.
-- `public/app.js`: the UI, the simulator, speech (Sarvam audio or `speechSynthesis`, plus `SpeechRecognition`) and the dashboard. State is saved in `localStorage`.
-- `server.js`, `llm.js`, `voice.js`, `phone.js`: a small Node server with no framework. It handles the LLM (Claude or Sarvam), Sarvam TTS with a disk cache, and Twilio calls and webhooks. If a provider fails, the browser falls back to the rules.
+- `public/app.js`: the UI, the simulator, speech (Sarvam audio or `speechSynthesis`, plus `SpeechRecognition`) and the dashboard.
+- `server.js`, `llm.js`, `voice.js`, `phone.js`, `store.js`: a small Node server with no framework. It handles the LLM chain, Sarvam TTS with a disk cache, Twilio calls and webhooks, and the scheduler that places calls on time even when no browser is open. State lives in `data/db.json`. If a provider fails, the app falls back to the rules. Routes that spend API credits are capped per visitor, so a public link can't be drained.
 
 ## Next steps
 - Indian telephony (Exotel or Plivo) with an Indian caller ID that patients can save as "Doctor clinic".

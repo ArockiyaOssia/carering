@@ -1,0 +1,15 @@
+# One-click hosting on Render's free plan: https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering
+# Render builds the same Dockerfile as docker compose. Every key is optional; Render asks for them on deploy.
+services:
+  - type: web
+    name: carering
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/config
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GROQ_KEY
+        sync: false
+      - key: GOOGLE_KEY
+        sync: false
