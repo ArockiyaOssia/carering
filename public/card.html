@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pill chart · CareRing</title>
+  <style>
+    :root { --ink: #14202e; --muted: #5b6575; --line: #d9d3c6; --brand: #0f766e; --crit: #a3201f;
+      font-family: "Segoe UI", system-ui, -apple-system, "Nirmala UI", "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif; color: var(--ink); }
+    body { margin: 0; background: #f5f3ee; }
+    .page { max-width: 900px; margin: 24px auto; background: #fff; border-radius: 18px; padding: 28px 32px; box-shadow: 0 8px 24px rgba(20,32,46,.08); }
+    header { display: flex; justify-content: space-between; align-items: end; gap: 16px; border-bottom: 2px solid var(--ink); padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 30px; line-height: 1.15; }
+    .sub { color: var(--muted); font-size: 15px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+    th, td { border-bottom: 1px solid var(--line); padding: 12px 8px; text-align: center; vertical-align: middle; }
+    th { font-size: 15px; }
+    th svg { width: 44px; height: 44px; display: block; margin: 0 auto 4px; }
+    td.med { text-align: left; }
+    .medcell { display: flex; gap: 14px; align-items: center; }
+    td.med svg { width: 70px; height: 44px; flex: none; }
+    .name { font-size: 20px; font-weight: 700; }
+    .slot { width: 15%; }
+    .yes { display: inline-grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 30px; font-weight: 700; }
+    .no { color: #c9c3b6; font-size: 26px; }
+    .food { font-size: 14px; color: var(--muted); display: block; }
+    .warn { margin-top: 20px; border: 3px solid var(--crit); border-radius: 14px; padding: 14px 18px; }
+    .warn b { color: var(--crit); font-size: 20px; }
+    .call { margin-top: 14px; font-size: 17px; }
+    .actions { text-align: center; margin: 16px 0 0; }
+    .actions button { font: inherit; padding: 10px 22px; border-radius: 12px; border: 0; background: var(--brand); color: #fff; font-weight: 600; cursor: pointer; }
+    .empty { text-align: center; padding: 40px; }
+    @media print { body { background: #fff; } .page { box-shadow: none; margin: 0; max-width: none; border-radius: 0; } .actions { display: none; } }
+  </style>
+</head>
+<body>
+  <main id="card" class="page" aria-live="polite"><p class="empty">Loading…</p></main>
+  <p class="actions"><button type="button" onclick="print()">Print</button></p>
+  <script type="module" src="card.js"></script>
+</body>
+</html>

@@ -129,6 +129,25 @@
       </form>
     </div>
   </dialog>
+  <!-- The doctor answers a patient's doubt by voice; CareRing phones the answer back in the patient's language -->
+  <dialog id="answerDlg" class="sim answer-dlg" aria-labelledby="ansTitle">
+    <form id="answerForm" method="dialog">
+      <div class="sim-head">
+        <div><b id="ansTitle">Answer the patient's doubt</b><span id="ansQ" class="sub"></span></div>
+        <button type="button" id="ansCancel" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="answer-body">
+        <label for="ansText">Your answer, in plain words. Click the box and dictate with Wispr Flow, or use the mic.</label>
+        <textarea id="ansText" rows="3" placeholder="Yes, keep taking Glycomet. Don't increase the dose. Check your sugar on Monday."></textarea>
+        <p class="sub small">CareRing puts it into the patient's language word for word and calls them back. It adds nothing of its own.</p>
+        <p id="ansNote" class="note" role="status"></p>
+        <div class="row">
+          <button type="button" id="ansMic" class="ghost">Speak</button>
+          <button id="ansSend" class="primary">Save &amp; call patient back</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="app.js"></script>
 </body>
 </html>

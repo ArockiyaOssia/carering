@@ -76,10 +76,10 @@ export async function sendSms(to, body) {
   }
 }
 
-export async function placeCall(base, { p, type, slot, retry }, onDone) {
+export async function placeCall(base, { p, type, slot, retry, answer }, onDone) {
   const { sid, token, from } = env();
   const id = randomUUID();
-  const s = startCall({ type, p, slot, retry });
+  const s = startCall({ type, p, slot, retry, answer });
   const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.

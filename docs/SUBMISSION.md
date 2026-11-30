@@ -26,8 +26,9 @@ Record the screen at 1080p with system audio and your mic on. Open the app (loca
 | 0:50–1:05 | Click **Save & send**. The checklist shows the pharmacy SMS, the explain call in 1 minute, and the daily dose calls. | "One click texts the pharmacy and schedules every call." |
 | 1:05–2:00 | Follow-ups, then **Simulate** the explain call. Answer. Choose Tamil. It explains Glycomet. Say a wrong time and let it correct you, then say the right time. Ask something off topic ("will it rain today?") and let it steer back. Ask "can I increase the dose?" | "First call: the patient picks the language, and it's saved. One tablet at a time, by colour, and the patient says it back. It listens to what they actually say, stays on the prescription, and sends medical questions to the doctor." |
 | 2:00–2:25 | A dose call: say "eduthutten" (taken). Then a night dose call: say "thalai suthuthu" (I feel giddy). Show the red alert. | "At every dose time it calls. Danger signs in any language raise an alert, text the family, and tell the patient to call 108." |
-| 2:25–2:45 | The Follow-ups dashboard: doses, the doctor ticket, alerts, messages, the ASHA list. If you have it, a 10-second clip of a real phone ringing and speaking Tamil. | "The clinic sees adherence, doubts and alerts in one place. It works on a real phone call too, no smartphone needed." |
-| 2:45–3:00 | The GitHub page | "Open source, one Docker command, runs even without keys. CareRing: the doctor speaks, the patient's phone rings." |
+| 2:25–2:40 | Doubts for the doctor: click **Answer by voice** on "can I increase the dose?" and dictate with Wispr Flow: "No, keep the same dose, check sugar on Monday." Then play the **Doctor's answer call**. | "The doctor answers by voice too. CareRing says it to the patient in Tamil, word for word, and the doubt is closed." |
+| 2:40–2:50 | The Follow-ups dashboard: doses, the doctor ticket, alerts, messages, the ASHA list. If you have it, a 10-second clip of a real phone ringing and speaking Tamil. | "The clinic sees adherence, doubts and alerts in one place. It works on a real phone call too, no smartphone needed." |
+| 2:50–3:00 | The GitHub page | "Open source, one Docker command, runs even without keys. CareRing: the doctor speaks, the patient's phone rings." |
 
 Upload it to YouTube as **Unlisted** and check that it plays when you're logged out.
 

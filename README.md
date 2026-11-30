@@ -34,6 +34,10 @@ flowchart LR
 4. **Red flags**. Danger signs in any language (giddiness, chest pain, breathlessness, swelling, fainting) override everything. The agent says "go to hospital or call 108", raises a red alert, and texts the family.
 5. **Escalation**. After two missed doses in a row, the family is texted and the ASHA worker is told.
 6. **Someone else answers** ("Amma illa"). The agent shares no medical details and calls back later.
+7. **The doctor answers a doubt.** A question only the doctor can answer becomes a ticket. The doctor clicks **Answer by voice**, dictates the reply with Wispr Flow, and CareRing puts it into the patient's language word for word (the LLM only translates, it adds nothing) and phones the patient back with it. If nobody picks up, the ASHA worker gets the answer to pass on. The ticket shows *patient told* once the call is done.
+
+### Pill chart for the fridge door
+Every patient card has **Print pill chart**: each tablet drawn in its own colour and shape, a big tick under the sun or the moon, food timing and days, and the warning signs in a red box, in the patient's language and English. The pharmacy prints it with the tablets, so a patient who can't read still has the plan on paper. The dashboard also shows how many days of each tablet are left and flags refills due within a week.
 
 **How a reply is understood.** Clear answers go through fast rules in Tamil, Hindi and English: keys, "eduthutten", times of day, danger words, "spell it", "which tablet is which". Everything else goes to the LLM with one default system prompt (`callSystemPrompt` in `llm.js`). That prompt covers anything off topic, a question, or "can you hang up?". The LLM:
 - listens to what the patient actually said and answers that, kindly and in two short sentences in their language;
@@ -106,7 +110,13 @@ On a real call the patient answers with the keypad (1 = taken, 2 = not yet, 9 = 
 - `public/app.js`: the UI, the simulator, speech (Sarvam audio or `speechSynthesis`, plus `SpeechRecognition`) and the dashboard.
 - `server.js`, `llm.js`, `voice.js`, `phone.js`, `store.js`: a small Node server with no framework. It handles the LLM chain, Sarvam TTS with a disk cache, Twilio calls and webhooks, and the scheduler that places calls on time even when no browser is open. State lives in `data/db.json`. If a provider fails, the app falls back to the rules. Routes that spend API credits are capped per visitor, so a public link can't be drained.
 
+## Safety notes
+- Outcomes that the browser simulator reports are checked field by field on the server before anything is stored or texted to family.
+- Twilio callbacks only go to `PUBLIC_URL` or to a host on a known tunnel/hosting domain (`*.trycloudflare.com`, `*.onrender.com`, ngrok). Add other hosts with `ALLOWED_HOSTS=host1,host2`. A spoofed `Host` header can't redirect a call.
+- `data/db.json` is written atomically (temp file, then rename). An unreadable file is kept aside as `db.json.corrupt-<time>` instead of being overwritten.
+
 ## Next steps
 - Indian telephony (Exotel or Plivo) with an Indian caller ID that patients can save as "Doctor clinic".
 - Sarvam speech-to-text on the phone line, for Tamil dialects.
-- Answering doctor tickets: the doctor speaks the answer, and CareRing calls the patient back with it.
+- Separate demo workspaces per visitor on the hosted link, so two judges never see or reset each other's patients.
+- Refill reminder calls and pharmacy SMS a few days before a course runs out.

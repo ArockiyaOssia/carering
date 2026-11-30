@@ -136,6 +136,17 @@ assert.equal(out.say.length, 3); // both morning tablets described, then the que
 assert.equal(classifyDoubt('Telma spelling?', meds).kind, 'spell');
 assert.equal(classifyDoubt('எந்த மாத்திரை எப்படி இருக்கும்?', meds).meds.length, 3);
 
+// Doctor's answer call: greets, says the doctor's answer in the patient's language, asks for more doubts, then ends.
+const answer = { text: 'ஆமா அம்மா, Glycomet சாப்பிடுங்க. டோஸ் கூட்ட வேண்டாம்.', en: "Yes, keep taking Glycomet. Don't increase the dose.", lang: 'ta' };
+call = startCall({ type: 'answer', p: saroja, answer });
+out = step(call, { type: 'start' });
+assert.ok(out.say.some(l => l.text === answer.text) && call.phase === 'qa', JSON.stringify(out.say));
+out = step(call, sp('இல்ல'));
+assert.ok(out.end && !out.effects.some(e => e.kind === 'teach'), JSON.stringify(out));
+assert.ok(allLines(startCall({ type: 'answer', p: saroja, answer })).some(l => l.text === answer.text));
+const { noAnswer } = await import('./public/flows.js');
+assert.equal(noAnswer(startCall({ type: 'answer', p: saroja, answer })).effects[0].kind, 'asha');
+
 console.log('all checks passed');
 
 // Twilio signature check against the documented test vector.
@@ -148,4 +159,8 @@ assert.ok(!signatureOk('https://example.com/myapp.php?foo=1&bar=2', { ...tw, Dig
 const { cleanPlan } = await import('./llm.js');
 const cp = cleanPlan({ patient_name: 'Saroja', age: 62, medicines: [{ name: 'Glycomet', strength: '500 mg', times: ['morning', 'noon'], food: 'later', days: null, uncertain: ['bogus'] }, { name: '' }], warnings: ['giddiness'] });
 assert.deepEqual(cp.medicines, [{ name: 'Glycomet', strength: '500 mg', times: ['morning'], food: 'any', days: 0, uncertain: ['days'] }]);
+// Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.
+const { cleanEffects } = await import('./store.js');
+assert.deepEqual(cleanEffects([{ kind: 'dose', status: 'taken' }, { kind: 'dose', status: 'hacked' }, { kind: 'alert', flag: 'zzz', text: 'x'.repeat(999) }, { kind: 'sms', to: '1' }, { kind: 'ticket', question: '' }, { kind: 'lang', lang: 'fr' }]),
+  [{ kind: 'dose', status: 'taken' }, { kind: 'alert', flag: 'other', text: 'x'.repeat(200) }]);
 console.log('server checks passed');

@@ -1,6 +1,6 @@
 // Server-side state in one JSON file: patients and their plans, scheduled calls, call results,
 // doses, alerts, doubts and messages. The scheduler places calls even when no browser is open.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FLAG_EN, SLOT_TIME } from './public/core.js';
@@ -12,8 +12,24 @@ export const RETRY_MS = 60_000; // "call back in 30 minutes", compressed to one 
 const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
 
 const empty = () => ({ settings: { pharmacyPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [] });
-export let db = (() => { try { return { ...empty(), ...JSON.parse(readFileSync(FILE, 'utf8')) }; } catch { return empty(); } })();
-export function save() { mkdirSync(path.dirname(FILE), { recursive: true }); writeFileSync(FILE, JSON.stringify(db)); }
+export let db = (() => {
+  if (!existsSync(FILE)) return empty();
+  try { return { ...empty(), ...JSON.parse(readFileSync(FILE, 'utf8')) }; } catch (e) {
+    // Keep the unreadable file for inspection instead of silently overwriting it on the next save.
+    const kept = `${FILE}.corrupt-${Date.now()}`;
+    try { renameSync(FILE, kept); } catch { /* nothing to keep */ }
+    console.warn(`data/db.json unreadable (${e.message}); kept as ${kept}, starting empty`);
+    return empty();
+  }
+})();
+// Write to a temp file, then rename: a crash mid-write never leaves a half-written db.json.
+export function save() {
+  mkdirSync(path.dirname(FILE), { recursive: true });
+  const day = 86_400_000, now = Date.now();
+  db.jobs = db.jobs.filter(j => !['done', 'failed'].includes(j.status) || now - j.at < 2 * day); // finished jobs are not kept forever
+  writeFileSync(`${FILE}.tmp`, JSON.stringify(db));
+  renameSync(`${FILE}.tmp`, FILE);
+}
 export function reset() { db = { ...empty(), settings: db.settings }; save(); }
 
 const id = () => Math.random().toString(36).slice(2, 10);
@@ -27,8 +43,19 @@ export function nextSlot(slot, from = Date.now()) {
   return d.getTime();
 }
 
-export function schedule(pid, type, at, slot = null, retry = false) {
-  db.jobs.push({ id: id(), pid, type, slot, retry, at, status: 'pending' });
+export function schedule(pid, type, at, slot = null, retry = false, extra = {}) {
+  db.jobs.push({ id: id(), pid, type, slot, retry, at, status: 'pending', ...extra });
+}
+
+export const ANSWER_DELAY_MS = 10_000; // the doctor's answer is phoned back a few seconds after it is saved
+
+// The doctor answered a doubt: keep the answer and schedule a call that says it to the patient.
+export function answerTicket(ticket, answer) {
+  ticket.status = 'answered';
+  ticket.answer = answer;
+  ticket.answeredAt = Date.now();
+  schedule(ticket.pid, 'answer', Date.now() + ANSWER_DELAY_MS, null, false, { ticket: ticket.id, answer: { text: answer.text, en: answer.en, lang: answer.lang } });
+  save();
 }
 
 const medLine = m => `${m.name} ${m.strength} - ${m.times.map(t => SLOT_TIME[t]).join(' & ')}${m.food !== 'any' ? `, ${m.food} food` : ''}, ${m.days} days`;
@@ -80,7 +107,12 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
       db.alerts.unshift({ pid, flag: e.flag, text: e.text, at });
       db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at, status: 'listed' });
       await message(pid, 'family', p.family?.phone, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. Advised hospital or 108. Please check on them now.`);
-    } else if (e.kind === 'ticket') db.tickets.unshift({ pid, question: e.question, at, status: 'open' });
+    } else if (e.kind === 'ticket') db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+  }
+  // The doctor's answer reached the patient: the doubt is closed.
+  if (type === 'answer' && jobId) {
+    const t = db.tickets.find(x => x.id === db.jobs.find(j => j.id === jobId)?.ticket);
+    if (t) t.status = /not answered/.test(outcome) ? 'answered' : 'told';
   }
   // A dose call that is not a retry comes back tomorrow at the same time.
   if (type === 'dose' && !retry && jobId) schedule(pid, 'dose', nextSlot(slot, at + 60_000), slot);
@@ -89,6 +121,24 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
     await message(pid, 'family', p.family?.phone, `CareRing: ${p.name} has missed two tablet times in a row (latest: ${slot} dose). Please give them a call. - ${p.doctor} clinic`);
   }
   save();
+}
+
+// Outcomes reported by the browser simulator are untrusted: keep only well-formed effects.
+// An alert texts the family, so its flag and text are checked and capped too.
+const EFFECT_STATUS = { dose: ['taken', 'missed', 'unclear'], teach: ['passed', 'partly', 'no answer'] };
+export function cleanEffects(list) {
+  const str = (v, n) => String(v ?? '').trim().slice(0, n);
+  return (Array.isArray(list) ? list : []).slice(0, 10).map(e => {
+    switch (e?.kind) {
+      case 'dose': case 'teach': return EFFECT_STATUS[e.kind].includes(e.status) ? { kind: e.kind, status: e.status } : null;
+      case 'lang': return ['ta', 'hi'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
+      case 'retry': return { kind: 'retry', minutes: 30 };
+      case 'asha': return str(e.text, 200) ? { kind: 'asha', text: str(e.text, 200) } : null;
+      case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
+      case 'alert': return { kind: 'alert', flag: e.flag in FLAG_EN ? e.flag : 'other', text: str(e.text, 200) };
+      default: return null;
+    }
+  }).filter(Boolean);
 }
 
 // Jobs whose time has come, oldest first.
