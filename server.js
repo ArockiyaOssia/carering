@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, liveCalls } from './phone.js';
-import { db, save, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket } from './store.js';
+import { db, save, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
 import { SLOTS } from './public/core.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -42,13 +42,15 @@ async function readBody(req) {
 }
 const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 
-// Twilio must reach this server: PUBLIC_URL, or the last public (tunnel) host the app was opened on.
-// Only known tunnel/hosting domains (plus ALLOWED_HOSTS) are trusted: a spoofed Host header must never
-// decide where Twilio fetches call instructions from.
-const TRUSTED_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|onrender\.com|ngrok-free\.app|ngrok\.app|ngrok\.io)$/i;
-const allowedHost = h => TRUSTED_HOST.test(h) || String(process.env.ALLOWED_HOSTS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(h.toLowerCase());
+// Twilio fetches call instructions from this base, so it must never come from a header a caller can set.
+// It is PUBLIC_URL, Render's own address, or the Host that a tunnel agent on this same machine
+// (cloudflared, ngrok) forwards: the tunnel's edge routes by Host, so it can't be faked through the tunnel,
+// and requests from other machines (X-Forwarded-Host included) are ignored.
+const TUNNEL_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok\.app|ngrok\.io)$/i;
+const allowedHost = h => TUNNEL_HOST.test(h) || String(process.env.ALLOWED_HOSTS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(h.toLowerCase());
+const fromThisMachine = req => /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress ?? '');
 let seenBase = null;
-const publicBase = () => (process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, '') : seenBase);
+const publicBase = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '') || seenBase;
 
 // The doctor's approved prescription, from the browser: validate everything before it is stored.
 const MOBILE = /^[6-9]\d{9}$/;
@@ -88,7 +90,7 @@ setInterval(async () => {
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
     j.status = 'calling'; save();
     const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id, j.answer);
-    if (err) { j.status = 'failed'; j.error = err; save(); }
+    if (err) callFailed(j, err);
   }
 }, 5000).unref();
 
@@ -112,8 +114,8 @@ function overBudget(req, now = Date.now()) {
 async function route(req, res, url) {
   const { pathname } = url;
   if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
-  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
-  if (host && allowedHost(host)) seenBase = `https://${host}`;
+  const host = String(req.headers.host ?? '');
+  if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
   const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
@@ -141,8 +143,9 @@ async function route(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if (req.method === 'POST' && pathname === '/api/tickets/answer') {
-    // With an answer: the doctor's words are put into the patient's language and phoned back.
-    // Without one: just mark the doubt answered (handled in clinic).
+    // No answer: just mark the doubt answered (handled in clinic).
+    // An answer, step 1: put it into the patient's language and show the doctor what the patient will hear.
+    // Step 2 (approved): the doctor accepted exactly that text, so it is phoned back.
     const b = await readJson(req);
     const t = b.id ? db.tickets.find(x => x.id === String(b.id)) : db.tickets[Number(b.index)];
     if (!t) return send(res, 404, { error: 'unknown doubt' });
@@ -150,15 +153,25 @@ async function route(req, res, url) {
     if (!text) { t.status = 'answered'; save(); return send(res, 200, { ok: true }); }
     const p = patient(t.pid);
     if (!p) return send(res, 400, { error: 'unknown patient' });
+    if (b.approved) {
+      const spoken = String(b.said?.text ?? '').trim().slice(0, 600);
+      const said = spoken && ['ta', 'hi'].includes(b.said.lang) ? { text: spoken, en: String(b.said.en ?? '').trim().slice(0, 600) || text, lang: b.said.lang } : { text, en: text, lang: 'en' };
+      answerTicket(t, { ...said, doctorText: text });
+      return send(res, 200, { ok: true });
+    }
     let said;
     try { said = await translateForPatient({ patient: p, text }); } catch (e) {
       console.warn(`answer translation unavailable, the call speaks English (${e.message})`);
       said = { text, en: text, lang: 'en', source: 'doctor (not translated)' };
     }
-    answerTicket(t, { ...said, doctorText: text });
-    return send(res, 200, { ok: true, said });
+    return send(res, 200, { said });
   }
-  if (req.method === 'POST' && pathname === '/api/reset') { reset(); return send(res, 200, { ok: true }); }
+  if (req.method === 'POST' && pathname === '/api/reset') {
+    // On the shared hosted demo (Render sets RENDER), Reset clears only the patients this browser added.
+    const { pids } = await readJson(req);
+    reset(process.env.RENDER ? (Array.isArray(pids) ? pids.slice(0, 200) : []) : undefined);
+    return send(res, 200, { ok: true });
+  }
 
   if (req.method === 'POST' && AI[pathname]) {
     const body = await readJson(req);

@@ -475,6 +475,7 @@ $('#sendBtn').onclick = async () => {
     const r = await post('/api/prescriptions', body);
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
+    remember(body.patient.phone);
     showSent(body, j);
   } catch (e) { note('#approveNote', `Not saved: ${e.message}`, 'warn'); }
   $('#sendBtn').textContent = 'Save & send';
@@ -592,27 +593,46 @@ $('#view-followups').addEventListener('click', async e => {
     refresh();
   }
 });
-$('#resetBtn').onclick = async () => { await post('/api/reset', {}); refresh(); };
+// Patients saved from this browser. On the shared hosted demo, Reset clears only these.
+const MINE = 'carering.mine';
+const mine = () => { try { return JSON.parse(localStorage.getItem(MINE)) ?? []; } catch { return []; } };
+const remember = pid => { try { localStorage.setItem(MINE, JSON.stringify([...new Set([...mine(), pid])].slice(-50))); } catch { /* private window: Reset still works locally */ } };
+$('#resetBtn').onclick = async () => {
+  await post('/api/reset', { pids: mine() });
+  try { localStorage.removeItem(MINE); } catch { /* nothing kept */ }
+  refresh();
+};
 
 // The doctor answers a doubt by voice (Wispr Flow types into the box, or the mic button).
-// CareRing puts it into the patient's language and phones it back.
+// CareRing puts it into the patient's language, the doctor checks exactly what the patient will hear,
+// and only then is it phoned back.
 let answering = null;
+function ansStep(said = null) { // said: the checked translation waiting for approval
+  answering.said = said;
+  $('#ansPreview').hidden = !said;
+  $('#ansPreview').innerHTML = !said ? ''
+    : said.lang === 'en' ? '<b>No translation available.</b> The patient will hear your words in English.'
+      : `<b>${esc(LANG_NAME[said.lang])}, what the patient hears:</b> ${esc(said.text)}<br><b>Back in English:</b> ${esc(said.en)}`;
+  $('#ansSend').textContent = said ? 'Approve & call patient back' : 'Translate & check';
+  $('#ansSend').disabled = false;
+}
 function openAnswer(t, index) {
   if (!t) return;
   answering = { t, index };
   $('#ansQ').textContent = `${patient(t.pid)?.name ?? 'Patient'} asked: "${t.question}"`;
   $('#ansText').value = '';
   note('#ansNote', '');
-  $('#ansSend').disabled = false;
+  ansStep();
   $('#answerDlg').showModal();
   $('#ansText').focus();
 }
+$('#ansText').addEventListener('input', () => { if (answering?.said) ansStep(); }); // changed words need a new check
 $('#ansCancel').onclick = () => $('#answerDlg').close();
 $('#ansMic').onclick = () => {
   if (!SR) return note('#ansNote', 'This browser has no speech recognition. Dictate with Wispr Flow into the box.', 'warn');
   const r = new SR();
   r.lang = 'en-IN'; r.interimResults = false;
-  r.onresult = e => { $('#ansText').value = `${$('#ansText').value} ${e.results[0][0].transcript}`.trim(); };
+  r.onresult = e => { $('#ansText').value = `${$('#ansText').value} ${e.results[0][0].transcript}`.trim(); ansStep(); };
   r.onend = () => note('#ansNote', '');
   note('#ansNote', 'Listening…');
   r.start();
@@ -622,10 +642,13 @@ $('#answerForm').onsubmit = async e => {
   const text = $('#ansText').value.trim();
   if (!text || !answering) return note('#ansNote', 'Say or type the answer first.', 'warn');
   $('#ansSend').disabled = true;
-  note('#ansNote', 'Putting it into the patient’s language…');
-  const { t, index } = answering;
-  const r = await post('/api/tickets/answer', t.id ? { id: t.id, answer: text } : { index, answer: text });
-  if (!r.ok) { $('#ansSend').disabled = false; return note('#ansNote', (await r.json().catch(() => ({}))).error ?? 'Could not save the answer.', 'warn'); }
+  const { t, index, said } = answering;
+  note('#ansNote', said ? 'Saving and calling the patient back…' : 'Putting it into the patient’s language…');
+  const r = await post('/api/tickets/answer', { ...(t.id ? { id: t.id } : { index }), answer: text, ...(said ? { approved: true, said } : {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#ansSend').disabled = false; return note('#ansNote', j.error ?? 'Could not save the answer.', 'warn'); }
+  note('#ansNote', '');
+  if (!said) return ansStep(j.said); // step 1 done: show the doctor the translation to approve
   $('#answerDlg').close();
   refresh();
 };

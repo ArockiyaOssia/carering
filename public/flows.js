@@ -149,7 +149,7 @@ export function step(s, input) {
     if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
     if (s.type === 'answer') { // the doctor's answer to an earlier doubt, then "any other doubt?"
       add('greet'); add('doctorSays');
-      out.say.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang }); s.history.push({ who: 'agent', text: s.answer.text });
+      out.say.push({ text: s.answer.text, en: s.answer.lang === 'en' ? undefined : s.answer.en, lang: s.answer.lang }); s.history.push({ who: 'agent', text: s.answer.text });
       add('anyDoubt');
       return listen('qa', 'qa', { label: 'question' });
     }

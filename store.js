@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { FLAG_EN, SLOT_TIME } from './public/core.js';
 import { sendSms } from './phone.js';
 
-const FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'db.json');
+// CARERING_DB lets the tests use a scratch file instead of the real demo data.
+const FILE = process.env.CARERING_DB ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'db.json');
 export const EXPLAIN_DELAY_MS = 60_000; // explain call one minute after "Save & send"
 export const RETRY_MS = 60_000; // "call back in 30 minutes", compressed to one minute for the demo
 const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
@@ -30,7 +31,14 @@ export function save() {
   writeFileSync(`${FILE}.tmp`, JSON.stringify(db));
   renameSync(`${FILE}.tmp`, FILE);
 }
-export function reset() { db = { ...empty(), settings: db.settings }; save(); }
+// pids given: clear only those patients and everything about them (the hosted demo is shared, so one
+// visitor's Reset must not wipe another's patients). No pids: clear everything.
+export function reset(pids) {
+  if (!Array.isArray(pids)) { db = { ...empty(), settings: db.settings }; return save(); }
+  const gone = new Set(pids.map(String));
+  for (const k of ['patients', 'calls', 'doses', 'tickets', 'alerts', 'messages', 'jobs']) db[k] = db[k].filter(x => !gone.has(k === 'patients' ? x.id : x.pid));
+  save();
+}
 
 const id = () => Math.random().toString(36).slice(2, 10);
 export const patient = pid => db.patients.find(p => p.id === pid);
@@ -47,10 +55,11 @@ export function schedule(pid, type, at, slot = null, retry = false, extra = {}) 
   db.jobs.push({ id: id(), pid, type, slot, retry, at, status: 'pending', ...extra });
 }
 
-export const ANSWER_DELAY_MS = 10_000; // the doctor's answer is phoned back a few seconds after it is saved
+export const ANSWER_DELAY_MS = 3_000; // the doctor approved the exact words, so the call-back goes out at once
 
 // The doctor answered a doubt: keep the answer and schedule a call that says it to the patient.
 export function answerTicket(ticket, answer) {
+  ticket.id ??= id(); // doubts saved before tickets had ids
   ticket.status = 'answered';
   ticket.answer = answer;
   ticket.answeredAt = Date.now();
@@ -111,7 +120,7 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   }
   // The doctor's answer reached the patient: the doubt is closed.
   if (type === 'answer' && jobId) {
-    const t = db.tickets.find(x => x.id === db.jobs.find(j => j.id === jobId)?.ticket);
+    const tid = db.jobs.find(j => j.id === jobId)?.ticket, t = tid && db.tickets.find(x => x.id === tid);
     if (t) t.status = /not answered/.test(outcome) ? 'answered' : 'told';
   }
   // A dose call that is not a retry comes back tomorrow at the same time.
@@ -139,6 +148,15 @@ export function cleanEffects(list) {
       default: return null;
     }
   }).filter(Boolean);
+}
+
+// A call that could not be placed (provider or network error). Not the patient's fault, so no missed dose,
+// but tomorrow's dose call is still booked: otherwise one failure would stop the daily calls for good.
+export function callFailed(j, error) {
+  j.status = 'failed';
+  j.error = error;
+  if (j.type === 'dose' && !j.retry) schedule(j.pid, 'dose', nextSlot(j.slot, j.at + 60_000), j.slot);
+  save();
 }
 
 // Jobs whose time has come, oldest first.

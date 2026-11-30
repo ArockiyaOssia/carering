@@ -181,14 +181,18 @@ export async function answerDoubt({ patient, plan, question }) {
 // The doctor's own answer to a patient's doubt, put into the patient's spoken language. Translation only:
 // the model must not add, drop or soften anything the doctor said.
 const Said = z.object({ spoken: z.string(), english: z.string() });
+const SCRIPT = { Tamil: { re: /[஀-௿]/, eg: 'டோஸ் மாத்த வேண்டாம்' }, Hindi: { re: /[ऀ-ॿ]/, eg: 'डोज़ मत बदलिए' } };
 export async function translateForPatient({ patient, text }) {
   const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
   const system = `You translate a doctor's answer for an older patient in India who will hear it on a phone call.
-Translate faithfully into spoken, colloquial ${lang} in ${lang} script. Keep medicine names, numbers and doses exactly as given, in English letters.
-Do not add advice, drop anything, or change the meaning. Use short sentences. Put a plain English version of the doctor's answer in english.`;
+Translate faithfully into spoken, colloquial ${lang}. Write spoken in ${lang} script (like "${SCRIPT[lang].eg}"), never in English letters; only medicine names may stay in English letters. Keep numbers and doses exactly as given.
+Do not add advice, drop anything, or change the meaning. Use short sentences.
+In english, translate your spoken text back into plain English word for word, so the doctor can check it says exactly what they said.`;
   const [o, source] = await ask('doubt', system, text, Said, 'Reply with only a JSON object: {"spoken": "", "english": ""}');
   const spoken = String(o?.spoken ?? '').trim().slice(0, 600);
   if (!spoken) throw new Error('empty translation');
+  // The voice reads Tamil or Hindi script; romanised text would come out garbled on the call.
+  if (!SCRIPT[lang].re.test(spoken)) throw new Error(`translation not in ${lang} script`);
   return { text: spoken, en: String(o?.english ?? text).trim().slice(0, 600), lang: patient.lang === 'hi' ? 'hi' : 'ta', source };
 }
 

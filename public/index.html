@@ -139,11 +139,12 @@
       <div class="answer-body">
         <label for="ansText">Your answer, in plain words. Click the box and dictate with Wispr Flow, or use the mic.</label>
         <textarea id="ansText" rows="3" placeholder="Yes, keep taking Glycomet. Don't increase the dose. Check your sugar on Monday."></textarea>
-        <p class="sub small">CareRing puts it into the patient's language word for word and calls them back. It adds nothing of its own.</p>
+        <p class="sub small">CareRing puts it into the patient's language word for word. You check it, then it calls the patient back.</p>
+        <div id="ansPreview" class="ans-preview" hidden></div>
         <p id="ansNote" class="note" role="status"></p>
         <div class="row">
           <button type="button" id="ansMic" class="ghost">Speak</button>
-          <button id="ansSend" class="primary">Save &amp; call patient back</button>
+          <button id="ansSend" class="primary">Translate &amp; check</button>
         </div>
       </div>
     </form>

@@ -34,7 +34,7 @@ flowchart LR
 4. **Red flags**. Danger signs in any language (giddiness, chest pain, breathlessness, swelling, fainting) override everything. The agent says "go to hospital or call 108", raises a red alert, and texts the family.
 5. **Escalation**. After two missed doses in a row, the family is texted and the ASHA worker is told.
 6. **Someone else answers** ("Amma illa"). The agent shares no medical details and calls back later.
-7. **The doctor answers a doubt.** A question only the doctor can answer becomes a ticket. The doctor clicks **Answer by voice**, dictates the reply with Wispr Flow, and CareRing puts it into the patient's language word for word (the LLM only translates, it adds nothing) and phones the patient back with it. If nobody picks up, the ASHA worker gets the answer to pass on. The ticket shows *patient told* once the call is done.
+7. **The doctor answers a doubt.** A question only the doctor can answer becomes a ticket. The doctor clicks **Answer by voice**, dictates the reply with Wispr Flow, and CareRing puts it into the patient's language word for word (the LLM only translates, it adds nothing). The doctor sees the translation and its word-for-word English back-translation, approves it, and only then is the patient phoned back with exactly that text. If nobody picks up, the ASHA worker gets the answer to pass on. The ticket shows *patient told* once the call is done.
 
 ### Pill chart for the fridge door
 Every patient card has **Print pill chart**: each tablet drawn in its own colour and shape, a big tick under the sun or the moon, food timing and days, and the warning signs in a red box, in the patient's language and English. The pharmacy prints it with the tablets, so a patient who can't read still has the plan on paper. The dashboard also shows how many days of each tablet are left and flags refills due within a week.
@@ -93,14 +93,14 @@ npm test                  # parsing, intents, teach-back, whole conversations, T
 Without any keys, everything still runs on offline rules and the browser's voices. Use Microsoft Edge in that case, because Chrome has no Tamil voice.
 
 ### Host it free (live link)
-`render.yaml` deploys the same Dockerfile to Render's free plan: open `https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering`, paste the keys you want (all optional), and deploy. The free plan sleeps after 15 idle minutes, so the first visit can take about a minute to wake up. Real phone calls stay off on the hosted demo; the phone simulator runs the same call engine.
+`render.yaml` deploys the same Dockerfile to Render's free plan: open `https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering`, paste the keys you want (all optional), and deploy. The free plan sleeps after 15 idle minutes, so the first visit can take about a minute to wake up. Real phone calls stay off on the hosted demo; the phone simulator runs the same call engine. The hosted demo is shared by every visitor, so **Reset demo data** there clears only the patients your browser added.
 
 ### Real phone calls
 Twilio has to reach your laptop, so the app needs a public HTTPS URL:
 1. Install the free tunnel: `winget install --id Cloudflare.cloudflared`
 2. Start CareRing (`npm start`), then start the tunnel, which writes the URL to its log:
    `Start-Process cloudflared -ArgumentList 'tunnel','--url','http://localhost:3000' -RedirectStandardError tunnel.log`
-3. Open the `https://….trycloudflare.com` URL from `tunnel.log` in your browser. Use the app from there and tick **Ring a real phone**.
+3. Open the `https://….trycloudflare.com` URL from `tunnel.log` in your browser. Use the app from there and tick **Ring a real phone**. (When CareRing runs in Docker or the tunnel runs on another machine, put the tunnel URL in `PUBLIC_URL` in `.env` instead.)
 
 On a real call the patient answers with the keypad (1 = taken, 2 = not yet, 9 = repeat) or by voice. Twilio's speech recognition is confirmed for Hindi; Tamil may fall back to the keypad. Before dialling, the server generates the audio for every line in the call, because trial webhooks time out after 5 seconds. Every Twilio webhook's signature is checked.
 
@@ -112,11 +112,12 @@ On a real call the patient answers with the keypad (1 = taken, 2 = not yet, 9 = 
 
 ## Safety notes
 - Outcomes that the browser simulator reports are checked field by field on the server before anything is stored or texted to family.
-- Twilio callbacks only go to `PUBLIC_URL` or to a host on a known tunnel/hosting domain (`*.trycloudflare.com`, `*.onrender.com`, ngrok). Add other hosts with `ALLOWED_HOSTS=host1,host2`. A spoofed `Host` header can't redirect a call.
+- Twilio fetches call instructions only from `PUBLIC_URL`, Render's own address, or a tunnel host (`*.trycloudflare.com`, ngrok, or `ALLOWED_HOSTS=host1,host2`) forwarded by a tunnel agent on the same machine. Headers sent from anywhere else, `X-Forwarded-Host` included, are ignored, so a spoofed header can't redirect a call.
+- A call that can't be placed is marked failed without counting as a missed dose, and the next day's dose call is still booked.
 - `data/db.json` is written atomically (temp file, then rename). An unreadable file is kept aside as `db.json.corrupt-<time>` instead of being overwritten.
 
 ## Next steps
 - Indian telephony (Exotel or Plivo) with an Indian caller ID that patients can save as "Doctor clinic".
 - Sarvam speech-to-text on the phone line, for Tamil dialects.
-- Separate demo workspaces per visitor on the hosted link, so two judges never see or reset each other's patients.
+- Separate demo workspaces per visitor on the hosted link, so two judges don't see each other's patients (Reset already clears only your own).
 - Refill reminder calls and pharmacy SMS a few days before a course runs out.

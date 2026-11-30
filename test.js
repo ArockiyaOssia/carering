@@ -159,8 +159,32 @@ assert.ok(!signatureOk('https://example.com/myapp.php?foo=1&bar=2', { ...tw, Dig
 const { cleanPlan } = await import('./llm.js');
 const cp = cleanPlan({ patient_name: 'Saroja', age: 62, medicines: [{ name: 'Glycomet', strength: '500 mg', times: ['morning', 'noon'], food: 'later', days: null, uncertain: ['bogus'] }, { name: '' }], warnings: ['giddiness'] });
 assert.deepEqual(cp.medicines, [{ name: 'Glycomet', strength: '500 mg', times: ['morning'], food: 'any', days: 0, uncertain: ['days'] }]);
+// Store checks run on a scratch file, never on the real demo data.
+const { mkdtempSync } = await import('node:fs');
+const { tmpdir } = await import('node:os');
+process.env.CARERING_DB = `${mkdtempSync(`${tmpdir()}/carering-test-`)}/db.json`;
+const store = await import('./store.js');
+const { cleanEffects } = store;
+// Reset on the shared demo clears only the given patients and everything about them.
+store.db.patients.push({ id: 'a' }, { id: 'b' });
+store.db.jobs.push({ pid: 'a', type: 'dose' }, { pid: 'b', type: 'dose' });
+store.reset(['a']);
+assert.deepEqual([store.db.patients.map(p => p.id), store.db.jobs.map(j => j.pid)], [['b'], ['b']]);
+// A dose call that could not be placed still books tomorrow's call; a failed retry does not.
+const failed = { pid: 'b', type: 'dose', slot: 'morning', retry: false, at: Date.now(), status: 'calling' };
+store.callFailed(failed, 'network down');
+assert.ok(failed.status === 'failed' && store.db.jobs.some(j => j.pid === 'b' && j.status === 'pending' && j.at > failed.at));
+const before = store.db.jobs.length;
+store.callFailed({ ...failed, retry: true }, 'network down');
+assert.equal(store.db.jobs.length, before);
+// A doubt saved before tickets had ids still gets one, so its answer call can close it.
+const old = { pid: 'b', question: 'q', status: 'open' };
+store.db.tickets.push(old);
+store.answerTicket(old, { text: 'x', en: 'x', lang: 'en' });
+assert.ok(old.id && store.db.jobs.some(j => j.type === 'answer' && j.ticket === old.id));
+store.reset();
+assert.equal(store.db.patients.length, 0);
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.
-const { cleanEffects } = await import('./store.js');
 assert.deepEqual(cleanEffects([{ kind: 'dose', status: 'taken' }, { kind: 'dose', status: 'hacked' }, { kind: 'alert', flag: 'zzz', text: 'x'.repeat(999) }, { kind: 'sms', to: '1' }, { kind: 'ticket', question: '' }, { kind: 'lang', lang: 'fr' }]),
   [{ kind: 'dose', status: 'taken' }, { kind: 'alert', flag: 'other', text: 'x'.repeat(200) }]);
 console.log('server checks passed');
