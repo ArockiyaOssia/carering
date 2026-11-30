@@ -13,7 +13,7 @@ Everything for the submit form, plus the script for the 3-minute demo video.
 | 1 · Code on GitHub | https://github.com/ArockiyaOssia/carering (public, `docker compose up --build`, starts with no keys) |
 | 2 · YouTube demo | Your unlisted YouTube link, 3:00 or less |
 | 3 · Pitch deck | `docs/CareRing-pitch.pdf` |
-| 4 · Live link | Your Render URL, e.g. `https://carering.onrender.com`. Open it once a minute before submitting, because the free plan sleeps. |
+| 4 · Live link | https://carering.onrender.com (open it once a minute before submitting, because the free plan sleeps) |
 
 ## Demo video (3 minutes or less)
 

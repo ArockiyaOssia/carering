@@ -6,6 +6,8 @@ CareRing is voice-first medicine follow-up for patients in India who can't read 
 
 Built for the Scaler × Wispr Flow hackathon *India Runs on Voice*, Round 2.
 
+**Try it live: https://carering.onrender.com** (free hosting, so the first visit can take a minute to wake up). Click "Use the demo prescription", say or type any 10-digit mobile number (the hosted demo never dials it), then Save & send, then Follow-ups and "Simulate explain". The pitch deck is in [`docs/CareRing-pitch.pdf`](docs/CareRing-pitch.pdf).
+
 ```mermaid
 flowchart LR
   D["Doctor dictates<br/>(Wispr Flow)"] --> P["Plan: medicines, times,<br/>food, days, warnings<br/>(Sarvam-105B / Claude, or rules)"]
