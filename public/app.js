@@ -154,7 +154,7 @@ function listenSarvam(lang, timeout) {
     let done = false, cancel = () => {};
     const finish = r => { if (done) return; done = true; pendingReply = null; showMic(false); cancel(); resolve(r); };
     pendingReply = finish;
-    showMic(true, `Listening (${SPEECH[lang]}), speak any time`);
+    showMic(true, `Listening (${SPEECH[lang] ?? 'any language'}), speak any time`);
     cancel = mic.listen({
       timeoutMs: timeout,
       onStart: () => showMic(true, 'Hearing you…'),
@@ -188,10 +188,10 @@ function listenReply(lang, { keysOnly = false, timeout = 9000 } = {}) {
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => finish({ type: 'silence' }), SR && !keysOnly ? timeout : timeout + 6000); };
     pendingReply = r => { if (!keysOnly || r.type === 'key') finish(r); };
     arm();
-    showMic(true, keysOnly ? 'Waiting for the keypad: 1 or 2' : `Listening (${SPEECH[lang]})…`);
+    showMic(true, keysOnly ? 'Waiting for the keypad: 1 or 2' : `Listening (${SPEECH[lang] ?? 'any language'})…`);
     if (!SR || keysOnly) return;
     rec = new SR();
-    rec.lang = SPEECH[lang]; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.lang = SPEECH[lang] ?? 'en-IN'; rec.interimResults = true; rec.maxAlternatives = 1;
     rec.onresult = e => {
       const res = e.results[e.results.length - 1];
       arm();
@@ -684,7 +684,8 @@ async function sayAll(call, p, items, bargeIn = false) {
   }
 }
 async function hear(call, p, listen = {}) {
-  const r = await listenReply(listen.sttLang ?? p.lang, { keysOnly: listen.mode === 'keys', timeout: (listen.timeout ?? 9) * 1000 });
+  // At least 15 s in the simulator: someone reading and tapping a reply chip is slower than someone talking.
+  const r = await listenReply(listen.sttLang ?? p.lang, { keysOnly: listen.mode === 'keys', timeout: Math.max(listen.timeout ?? 10, 15) * 1000 });
   if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? (infoRequest(r.text) ? 'tablet help' : classify(r.text).intent), via: r.via });
   else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
   else addLine(call, 'system', 'Silence');
