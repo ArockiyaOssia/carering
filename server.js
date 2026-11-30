@@ -4,10 +4,10 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePlan, answerDoubt, converse, llmName } from './llm.js';
+import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, liveCalls } from './phone.js';
-import { db, save, reset, patient, savePrescription, recordCall, dueJobs } from './store.js';
+import { db, save, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket } from './store.js';
 import { SLOTS } from './public/core.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -43,6 +43,10 @@ async function readBody(req) {
 const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 
 // Twilio must reach this server: PUBLIC_URL, or the last public (tunnel) host the app was opened on.
+// Only known tunnel/hosting domains (plus ALLOWED_HOSTS) are trusted: a spoofed Host header must never
+// decide where Twilio fetches call instructions from.
+const TRUSTED_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|onrender\.com|ngrok-free\.app|ngrok\.app|ngrok\.io)$/i;
+const allowedHost = h => TRUSTED_HOST.test(h) || String(process.env.ALLOWED_HOSTS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(h.toLowerCase());
 let seenBase = null;
 const publicBase = () => (process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, '') : seenBase);
 
@@ -64,15 +68,16 @@ function checkPrescription(b) {
 }
 
 // Place a real call for a scheduled job or a "call now". Returns an error message or null.
-async function callNow(pid, type, slot, retry, jobId) {
+const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call" };
+async function callNow(pid, type, slot, retry, jobId, answer = null) {
   const p = patient(pid);
   if (!p) return 'unknown patient';
   if (!phoneReady()) return 'Twilio keys not set: use the browser simulation';
   const base = publicBase();
   if (!base) return 'Twilio cannot reach this laptop: set PUBLIC_URL to your tunnel address';
-  const title = `${type === 'explain' ? 'Explain call' : `${slot} dose call`}${retry ? ' (retry)' : ''}`;
+  const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
+    await placeCall(base, { p, type, slot, retry, answer }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
@@ -82,7 +87,7 @@ setInterval(async () => {
   for (const j of dueJobs()) {
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
     j.status = 'calling'; save();
-    const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id);
+    const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id, j.answer);
     if (err) { j.status = 'failed'; j.error = err; save(); }
   }
 }, 5000).unref();
@@ -93,7 +98,7 @@ const AI = {
 
 // Routes that spend API credits get a per-visitor budget, so a public demo link can't be drained.
 // shortcut: in-memory and per instance; move to a shared store if this ever runs on several servers.
-const PAID = new Set(['/api/converse', '/api/parse', '/api/doubt', '/api/tts', '/api/stt', '/api/prewarm', '/api/calls/now']);
+const PAID = new Set(['/api/converse', '/api/parse', '/api/doubt', '/api/tts', '/api/stt', '/api/prewarm', '/api/calls/now', '/api/calls/report', '/api/tickets/answer']);
 const BUDGET = 300, WINDOW_MS = 10 * 60_000, hits = new Map();
 function overBudget(req, now = Date.now()) {
   // The proxy in front (Render, Cloudflare) appends the real client address last.
@@ -108,7 +113,7 @@ async function route(req, res, url) {
   const { pathname } = url;
   if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
-  if (host && !/^(localhost|127\.|\[::1\])/.test(host)) seenBase = `https://${host}`;
+  if (host && allowedHost(host)) seenBase = `https://${host}`;
   const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
@@ -130,15 +135,28 @@ async function route(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/calls/report') { // a call played in the browser simulation
     const b = await readJson(req);
     if (!patient(String(b.pid))) return send(res, 400, { error: 'unknown patient' });
-    const effects = (Array.isArray(b.effects) ? b.effects : []).filter(e => ['dose', 'teach', 'asha', 'alert', 'retry', 'ticket', 'lang'].includes(e?.kind)).slice(0, 10);
+    const effects = cleanEffects(b.effects);
     const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 80).map(l => ({ who: String(l.who), text: String(l.text).slice(0, 400), en: l.en ? String(l.en).slice(0, 400) : undefined, intent: l.intent ? String(l.intent) : undefined }));
-    await recordCall({ pid: String(b.pid), type: ['explain', 'doubt'].includes(b.type) ? b.type : 'dose', slot: SLOTS.includes(b.slot) ? b.slot : null, retry: Boolean(b.retry), title: String(b.title ?? '').slice(0, 80), lines, outcome: String(b.outcome ?? '').slice(0, 120), effects, channel: 'simulator', jobId: b.jobId ? String(b.jobId) : null });
+    await recordCall({ pid: String(b.pid), type: ['explain', 'doubt', 'answer'].includes(b.type) ? b.type : 'dose', slot: SLOTS.includes(b.slot) ? b.slot : null, retry: Boolean(b.retry), title: String(b.title ?? '').slice(0, 80), lines, outcome: String(b.outcome ?? '').slice(0, 120), effects, channel: 'simulator', jobId: b.jobId ? String(b.jobId) : null });
     return send(res, 200, { ok: true });
   }
   if (req.method === 'POST' && pathname === '/api/tickets/answer') {
-    const t = db.tickets[Number((await readJson(req)).index)];
-    if (t) { t.status = 'answered'; save(); }
-    return send(res, 200, { ok: true });
+    // With an answer: the doctor's words are put into the patient's language and phoned back.
+    // Without one: just mark the doubt answered (handled in clinic).
+    const b = await readJson(req);
+    const t = b.id ? db.tickets.find(x => x.id === String(b.id)) : db.tickets[Number(b.index)];
+    if (!t) return send(res, 404, { error: 'unknown doubt' });
+    const text = String(b.answer ?? '').trim().slice(0, 600);
+    if (!text) { t.status = 'answered'; save(); return send(res, 200, { ok: true }); }
+    const p = patient(t.pid);
+    if (!p) return send(res, 400, { error: 'unknown patient' });
+    let said;
+    try { said = await translateForPatient({ patient: p, text }); } catch (e) {
+      console.warn(`answer translation unavailable, the call speaks English (${e.message})`);
+      said = { text, en: text, lang: 'en', source: 'doctor (not translated)' };
+    }
+    answerTicket(t, { ...said, doctorText: text });
+    return send(res, 200, { ok: true, said });
   }
   if (req.method === 'POST' && pathname === '/api/reset') { reset(); return send(res, 200, { ok: true }); }
 
