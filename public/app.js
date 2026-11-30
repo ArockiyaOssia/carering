@@ -775,20 +775,22 @@ async function runSimCall(p, type, slot = null, retry = false, jobId = null, ans
   prewarm(allLines(s));
   const call = openSim(p, callName({ type, slot, retry }));
   if (type === 'doubt') { simUI('waiting'); addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`); await wait(3000); }
-  let out;
-  if (!(await ringWithRetry(p, call))) out = { say: [], ...noAnswer(s) };
+  // every turn can add effects (a doubt early in the call, then a dose answer), so keep them all, as phone.js does
+  let out; const effects = [];
+  if (!(await ringWithRetry(p, call))) { out = { say: [], ...noAnswer(s) }; effects.push(...out.effects); }
   else {
     await ensureMic();
     const talk = converser(s, call);
     out = await drive(s, { type: 'start' }, talk);
     for (;;) {
+      effects.push(...out.effects);
       await sayAll(call, s.p, out.say, !out.end);
       if (out.end) break;
       setChips(out.listen.chips && CHIPS[out.listen.chips] ? CHIPS[out.listen.chips](s.p, s) : []);
       out = await drive(s, await hear(call, s.p, out.listen), talk);
     }
   }
-  return report(call, s, out, jobId);
+  return report(call, s, { ...out, effects }, jobId);
 }
 
 // The LLM turn: /api/converse, or the offline plan rules when no AI key is set.
