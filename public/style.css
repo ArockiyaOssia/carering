@@ -268,3 +268,77 @@ small.answer { display: block; margin-top: 2px; }
 .refill { color: var(--warn-ink); }
 .tag.told, .tag.answered { background: #dcf7e1; color: var(--good-ink); }
 .ans-preview { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-size: 14px; line-height: 1.5; background: var(--soft); }
+
+/* ---------- visual layer: Indian touches and light motion (CSS only, transform/opacity animations) ---------- */
+:root { --saffron: #ff9933; --india-green: #138808; --saffron-ink: #c2410c; }
+/* thin tricolour line under the header */
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: linear-gradient(90deg, var(--saffron), #ffffff 50%, var(--india-green)); opacity: .9; }
+
+/* kolam pattern behind the hero, fading out at the edges */
+.stage { position: relative; isolation: isolate; }
+.stage::before { content: ""; position: absolute; z-index: -1; left: 50%; top: -24px; width: min(1100px, 100vw); height: 560px; transform: translateX(-50%); pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 72 72'%3E%3Cg fill='none' stroke='%230f766e' stroke-opacity='.16' stroke-width='1.5'%3E%3Cpath d='M36 6c16.6 0 30 13.4 30 30S52.6 66 36 66 6 52.6 6 36 19.4 6 36 6z'/%3E%3Cpath d='M36 17l19 19-19 19-19-19z'/%3E%3C/g%3E%3Cg fill='%23f59e0b' fill-opacity='.4'%3E%3Ccircle cx='36' cy='36' r='2.2'/%3E%3Ccircle cx='0' cy='0' r='2.2'/%3E%3Ccircle cx='72' cy='0' r='2.2'/%3E%3Ccircle cx='0' cy='72' r='2.2'/%3E%3Ccircle cx='72' cy='72' r='2.2'/%3E%3C/g%3E%3C/svg%3E") center top / 72px;
+  -webkit-mask-image: radial-gradient(ellipse 50% 60% at 50% 35%, #000 15%, transparent 75%); mask-image: radial-gradient(ellipse 50% 60% at 50% 35%, #000 15%, transparent 75%); }
+
+/* greeting that cycles through the patients' languages */
+.greet { position: relative; height: 30px; margin: 8px 0 0; font-size: 21px; font-weight: 700; color: var(--saffron-ink); }
+.greet span { position: absolute; inset: 0; opacity: 0; animation: greet 9s infinite; }
+.greet span:nth-child(2) { animation-delay: 3s; } .greet span:nth-child(3) { animation-delay: 6s; }
+@keyframes greet { 0% { opacity: 0; transform: translateY(8px); } 5%, 28% { opacity: 1; transform: none; } 33%, 100% { opacity: 0; transform: translateY(-8px); } }
+
+/* Wispr Flow dictation pill */
+.flow-pill { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; margin: 0 0 16px; padding: 7px 16px 7px 8px; border-radius: 99px; background: #0f1724; color: #cbd5e1; font-size: 14px; box-shadow: 0 10px 28px rgba(15,23,36,.2); }
+.flow-pill b { color: #fff; }
+.flow-pill kbd { color: var(--ink); }
+.flow-bars { display: inline-flex; gap: 3px; align-items: center; height: 24px; padding: 0 9px; border-radius: 99px; background: rgba(255,255,255,.1); }
+.flow-bars i { width: 3px; height: 14px; border-radius: 2px; background: #5eead4; transform-origin: center; animation: flowbar 1.1s ease-in-out infinite; }
+.flow-bars i:nth-child(2) { animation-delay: .15s; } .flow-bars i:nth-child(3) { animation-delay: .3s; background: #fbbf24; } .flow-bars i:nth-child(4) { animation-delay: .45s; } .flow-bars i:nth-child(5) { animation-delay: .6s; }
+@keyframes flowbar { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+
+/* the demo button judges need first: make it easy to spot */
+#exampleBtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 99px; background: #fff4e5; border: 1px solid #fcd9a8; color: #b45309; text-decoration: none; animation: nudge 1.6s ease-in-out 1.2s 3; }
+#exampleBtn::before { content: "▶"; font-size: 10px; }
+#exampleBtn:hover { background: #ffe8c7; }
+@keyframes nudge { 50% { transform: scale(1.06); box-shadow: 0 0 0 6px rgba(255,153,51,.18); } }
+
+/* how it works: three steps joined by a moving dashed line */
+.how { list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 30px 0 0; padding: 0; text-align: center; }
+.how li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 18px 14px 16px; background: rgba(255,255,255,.75); border: 1px solid var(--line); border-radius: var(--radius); animation: rise .6s cubic-bezier(.2,.8,.2,1) both; }
+.how li:nth-child(2) { animation-delay: .12s; } .how li:nth-child(3) { animation-delay: .24s; }
+.how li + li::before { content: ""; position: absolute; top: 42px; right: calc(100% + 1px); width: 18px; height: 2px; background: repeating-linear-gradient(90deg, var(--brand-2) 0 4px, transparent 4px 8px); background-size: 16px 2px; animation: dash 1s linear infinite; }
+@keyframes dash { to { background-position: 16px 0; } }
+.how b { font-size: 15px; }
+.how small { font-size: 13px; line-height: 1.4; }
+.how-ico { width: 48px; height: 48px; border-radius: 15px; display: grid; place-items: center; margin-bottom: 6px; background: linear-gradient(145deg, var(--brand-2), var(--brand)); box-shadow: 0 8px 18px rgba(15,118,110,.25); }
+.how li:nth-child(2) .how-ico { background: linear-gradient(145deg, #fbbf24, var(--saffron)); box-shadow: 0 8px 18px rgba(255,153,51,.3); }
+.how li:nth-child(3) .how-ico { background: linear-gradient(145deg, #60a5fa, #4f46e5); box-shadow: 0 8px 18px rgba(79,70,229,.25); }
+.how-ico svg { width: 24px; height: 24px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.how-ico svg rect { fill: #fff; stroke: none; }
+.how-ico.ring svg { animation: ring-shake 2.4s ease-in-out infinite; }
+@keyframes ring-shake { 0%, 60%, 100% { transform: rotate(0); } 64%, 72%, 80% { transform: rotate(-14deg); } 68%, 76% { transform: rotate(14deg); } }
+/* once the doctor is reviewing or has sent, the steps make room */
+.view:has(#review:not([hidden])) .how, .view:has(#sent:not([hidden])) .how { display: none; }
+
+/* celebration when a prescription is sent */
+.sent { position: relative; }
+.confetti { position: absolute; left: 50%; top: 46px; width: 0; height: 0; pointer-events: none; }
+.confetti i { position: absolute; width: 9px; height: 9px; border-radius: 2px; background: var(--c); opacity: 0; animation: burst 1.2s cubic-bezier(.15,.7,.3,1) .15s both; }
+.confetti i:nth-child(3n) { border-radius: 50%; }
+@keyframes burst { 0% { opacity: 1; transform: translate(0, 0) rotate(0); } 70% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(320deg); } }
+
+/* gentle lift on cards */
+.kpi, .pcard { transition: transform .2s ease, box-shadow .2s ease; }
+.kpi:hover, .pcard:hover { transform: translateY(-2px); box-shadow: 0 16px 36px rgba(15,31,46,.1); }
+
+.foot { text-align: center; color: var(--muted); font-size: 13px; padding: 4px 16px 28px; }
+.foot b { color: var(--brand); }
+
+@media (max-width: 700px) {
+  .how { grid-template-columns: 1fr; }
+  .how li + li::before { display: none; }
+  .flow-pill { border-radius: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .greet span:first-child { opacity: 1; }
+  .confetti { display: none; }
+}

@@ -25,6 +25,7 @@
     <section id="view-prescribe" class="view" role="tabpanel" aria-labelledby="tab-prescribe">
       <div class="stage">
         <p class="eyebrow">Government OPD, Madurai · Dr. Meena</p>
+        <p class="greet" aria-hidden="true"><span>வணக்கம்</span><span>नमस्ते</span><span>Hello</span></p>
         <h1>Speak the prescription</h1>
         <p class="lead">Say the patient's name and age, their language and phone number, each tablet with its timing, and the warning signs. No typing.</p>
 
@@ -34,7 +35,8 @@
         </button>
         <div id="wave" class="wave" aria-hidden="true"></div>
         <p id="askLine" class="ask" hidden aria-live="polite"></p>
-        <p id="micHint" class="mic-hint">Tap the mic and speak. Or click the box below and dictate with Wispr Flow (hold <kbd>Ctrl</kbd> + <kbd>Win</kbd>).</p>
+        <p id="micHint" class="mic-hint">Tap the mic and speak, or dictate into the box below.</p>
+        <p class="flow-pill"><span class="flow-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Works with <b>Wispr Flow</b>: click the box, hold <kbd>Ctrl</kbd> + <kbd>Win</kbd> and speak</span></p>
 
         <div class="dictation">
           <textarea id="dictation" rows="3" placeholder="Your words appear here as you speak…" aria-label="Prescription as spoken"></textarea>
@@ -43,6 +45,12 @@
             <span id="parseNote" class="note" role="status"></span>
           </div>
         </div>
+
+        <ol class="how" aria-label="How CareRing works">
+          <li><span class="how-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><b>The doctor speaks</b><small>Wispr Flow turns clinical shorthand into a plan</small></li>
+          <li><span class="how-ico ring"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg></span><b>The patient's phone rings</b><small>In Tamil or Hindi, on any keypad phone</small></li>
+          <li><span class="how-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V5M16 20v-6M2 20h20"/></svg></span><b>The clinic sees</b><small>Doses, doubts and red alerts in one place</small></li>
+        </ol>
       </div>
 
       <div id="review" class="review" hidden>
@@ -70,6 +78,7 @@
       </div>
 
       <div id="sent" class="sent" hidden>
+        <div class="confetti" aria-hidden="true"><i style="--x:-170px;--y:-90px;--c:#ff9933"></i><i style="--x:-120px;--y:-140px;--c:#14b8a6"></i><i style="--x:-60px;--y:-160px;--c:#138808"></i><i style="--x:0px;--y:-175px;--c:#f472b6"></i><i style="--x:60px;--y:-155px;--c:#38bdf8"></i><i style="--x:125px;--y:-135px;--c:#ff9933"></i><i style="--x:175px;--y:-85px;--c:#138808"></i><i style="--x:-200px;--y:-30px;--c:#8b5cf6"></i><i style="--x:200px;--y:-25px;--c:#14b8a6"></i><i style="--x:-95px;--y:-60px;--c:#fbbf24"></i><i style="--x:95px;--y:-65px;--c:#f97362"></i><i style="--x:30px;--y:-110px;--c:#ff9933"></i></div>
         <div class="sent-head"><span class="tick big" aria-hidden="true"></span><h2 id="sentTitle">Sent</h2></div>
         <ol id="sentList" class="checklist"></ol>
         <div class="row center">
@@ -98,6 +107,7 @@
       </div>
     </section>
   </main>
+  <footer class="foot">CareRing · built for <b>India Runs on Voice</b> · <span lang="ta">தமிழ்</span> · <span lang="hi">हिन्दी</span> · English</footer>
 
   <!-- The patient's phone, simulated in the browser when no Twilio key is set (or for the demo) -->
   <dialog id="sim" class="sim" aria-labelledby="simTitle">

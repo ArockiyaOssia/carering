@@ -220,7 +220,7 @@ function setDictating(on, hint) {
   $('#micBtn').querySelector('.sr-only').textContent = on ? 'Stop' : 'Start speaking';
   $('#wave').classList.toggle('live', on);
   if (!on) document.querySelectorAll('#wave i').forEach(b => { b.style.height = '6px'; });
-  $('#micHint').textContent = hint ?? (on ? 'Listening… tap again when you are done.' : 'Tap the mic and speak. Or click the box below and dictate with Wispr Flow (hold Ctrl + Win).');
+  $('#micHint').textContent = hint ?? (on ? 'Listening… tap again when you are done.' : 'Tap the mic and speak, or dictate into the box below.');
 }
 
 function appendText(t, reparse = true) {
