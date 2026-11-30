@@ -247,3 +247,14 @@ details.calllog summary { cursor: pointer; font-size: 14px; color: var(--muted);
 .ask b { color: #5eead4; }
 .ask-dot { width: 9px; height: 9px; border-radius: 50%; background: #5eead4; animation: blink 1s infinite; }
 .tag.partly { background: #fff3d1; color: var(--warn-ink); }
+
+/* doctor's answer to a doubt */
+.answer-body { padding: 4px 16px 16px; display: grid; gap: 8px; }
+.answer-body label { font-size: 13px; font-weight: 600; color: var(--muted); }
+.answer-body textarea { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; resize: vertical; }
+.answer-body .row { display: flex; gap: 8px; justify-content: flex-end; }
+.row-actions { display: inline-flex; gap: 6px; margin-left: 6px; }
+small.answer { display: block; margin-top: 2px; }
+.btnlink { display: inline-flex; align-items: center; text-decoration: none; color: inherit; border: 1px solid var(--line); }
+.refill { color: var(--warn-ink); }
+.tag.told, .tag.answered { background: #dcf7e1; color: var(--good-ink); }

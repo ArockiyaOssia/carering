@@ -444,6 +444,7 @@ const TPL = {
   rightShort: c => [`சரி ${honour(c.p)}.`, 'सही जी।', 'Right.'],
   fixMed: c => [`இல்ல ${honour(c.p)}. ${medText('ta', c.med)}`, `नहीं जी। ${medText('hi', c.med)}`, `Not quite. ${medEn(c.med)}`],
   anyDoubt: c => [`மாத்திரை பத்தி ஏதாவது சந்தேகம் இருக்கா ${honour(c.p)}?`, 'दवाइयों के बारे में कोई सवाल है जी?', 'Any doubt about the tablets?'],
+  doctorSays: c => [`${c.doctor} உங்க கேள்விக்கு பதில் சொல்லியிருக்காங்க ${honour(c.p)}.`, `${c.p.name} जी, ${c.doctor} ने आपके सवाल का जवाब दिया है।`, `${c.doctor} has answered your question.`],
   anyMore: () => ['வேற ஏதாவது கேக்கணுமா?', 'और कुछ पूछना है?', 'Anything else?'],
   endEarly: c => [`சரி ${honour(c.p)}, நான் அப்புறம் கூப்பிடுறேன். நன்றி.`, 'ठीक है जी, मैं बाद में फ़ोन करूँगी। धन्यवाद।', "Alright, I'll call again later. Thank you."],
 };

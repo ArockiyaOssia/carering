@@ -8,15 +8,17 @@
 //   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
 import { classify, line, infoRequest, medMentions, timesSaid, langChoice, FLAG_EN } from './core.js';
 
-export function startCall({ type, p, slot = null, retry = false }) {
+// answer: for type 'answer', the doctor's reply to a patient's doubt, already in the patient's language { text, en, lang }.
+export function startCall({ type, p, slot = null, retry = false, answer = null }) {
   const meds = type === 'dose' ? p.plan.medicines.filter(m => m.times.includes(slot)) : p.plan.medicines;
-  return { type, p: { ...p }, slot, retry, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
+  return { type, p: { ...p }, slot, retry, answer, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
 }
 
 const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
+  if (s.type === 'answer') return { end: "not answered twice: ASHA to pass on the doctor's answer", effects: [{ kind: 'asha', text: `${s.p.name} did not answer the doctor's call-back. Please tell them: ${s.answer?.en ?? ''}`.slice(0, 200) }] };
   return s.type === 'dose'
     ? { end: 'missed: no answer twice', effects: [{ kind: 'dose', status: 'missed' }] }
     : { end: 'not answered twice: ASHA asked to visit', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'asha', text: `${s.p.name} did not answer the call twice. Please explain the new prescription on your visit.` }] };
@@ -145,6 +147,12 @@ export function step(s, input) {
   if (s.phase === 'new') {
     if (s.type === 'explain' && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
     if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
+    if (s.type === 'answer') { // the doctor's answer to an earlier doubt, then "any other doubt?"
+      add('greet'); add('doctorSays');
+      out.say.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang }); s.history.push({ who: 'agent', text: s.answer.text });
+      add('anyDoubt');
+      return listen('qa', 'qa', { label: 'question' });
+    }
     if (s.type === 'doubt') { add('doubtOpen'); return listen('qa', 'doubt', { label: 'question', timeout: 15 }); }
     add('doseAsk');
     return listen('dose', 'dose');
@@ -228,8 +236,10 @@ export async function drive(s, input, converse) {
 export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
+    : s.type === 'answer' ? ['greet', 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly'];
   const lines = keys.map(k => lineFor(s, k));
+  if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });
   if (s.type === 'explain') {
     lines.push(lineFor(s, 'chooseLang', {}, 'ta'), lineFor(s, 'chooseLang', {}, 'hi'));
     for (const med of s.meds) lines.push(lineFor(s, 'med', { med }), lineFor(s, 'checkMed', { med }), lineFor(s, 'fixMed', { med }));

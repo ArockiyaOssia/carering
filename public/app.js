@@ -516,7 +516,10 @@ function stats(pid) {
   return { doses: d, taken, adherence: d.length ? Math.round((100 * taken) / d.length) : null, streak };
 }
 const DOSE_ICON = { taken: '✓', missed: '✕', unclear: '?' };
-const callName = j => (j.type === 'explain' ? 'Explain call' : `${SLOT_TIME[j.slot] ?? ''} dose call`) + (j.retry ? ' (call-back)' : '');
+const callName = j => (j.type === 'explain' ? 'Explain call' : j.type === 'answer' ? "Doctor's answer call" : `${SLOT_TIME[j.slot] ?? ''} dose call`) + (j.retry ? ' (call-back)' : '');
+// Days of tablets left in a course, counted from Save & send.
+const daysLeft = (p, m) => (m.days ? m.days - Math.floor((Date.now() - (p.savedAt ?? Date.now())) / 86_400_000) : null);
+const leftNote = n => (n == null ? '' : n <= 0 ? ' · course over' : n <= 7 ? ` · <b class="refill">refill: ${n} day${n > 1 ? 's' : ''} left</b>` : ` · ${n} days left`);
 
 function renderFollowups() {
   const all = S.doses, taken = all.filter(d => d.status === 'taken').length, open = S.tickets.filter(t => t.status === 'open').length;
@@ -544,7 +547,7 @@ function renderFollowups() {
     const verb = cfg().phone ? 'Call now' : 'Simulate';
     return `<article class="pcard">
       <div class="pcard-head"><b>${esc(p.name)}</b><span class="sub">${LANG_NAME[p.lang]}${p.age ? ` · ${p.age}` : ''} · +91 ${esc(p.phone)}</span><span class="tag ${esc(p.teach.replace(' ', '_'))}">${p.teach === 'passed' ? 'understood' : esc(p.teach)}</span></div>
-      <div class="pcard-meds">${p.plan.medicines.map(m => `<span class="medchip"><i style="background:${COLOURS[m.colour] ? m.colour : '#fff'}"></i>${esc(m.name)} · ${m.times.map(t => SLOT_TIME[t]).join(', ')}</span>`).join('')}</div>
+      <div class="pcard-meds">${p.plan.medicines.map(m => `<span class="medchip"><i style="background:${COLOURS[m.colour] ? m.colour : '#fff'}"></i>${esc(m.name)} · ${m.times.map(t => SLOT_TIME[t]).join(', ')}${leftNote(daysLeft(p, m))}</span>`).join('')}</div>
       <div class="pcard-stats"><span>Doses <span class="strip">${s.doses.slice(-10).map(d => `<span class="dose ${d.status}" title="${esc(SLOT_TIME[d.slot] ?? '')} dose: ${d.status}, ${clock(d.at)}">${DOSE_ICON[d.status]}</span>`).join('') || '–'}</span></span>
         <span>Adherence <b>${s.adherence == null ? '–' : `${s.adherence}%`}</b></span><span>Missed in a row <b>${s.streak}</b></span>
         ${next ? `<span>Next: <b>${callName(next)}</b> ${when(next.at)}</span>` : ''}</div>
@@ -553,6 +556,7 @@ function renderFollowups() {
         <button class="ghost tiny" data-call="explain" data-pid="${esc(p.id)}">${verb}: explain</button>
         ${slots.map(x => `<button class="ghost tiny" data-call="dose" data-slot="${x}" data-pid="${esc(p.id)}">${verb}: ${SLOT_TIME[x]} dose</button>`).join('')}
         <button class="ghost tiny" data-doubt="${esc(p.id)}">Patient gives a missed call (doubt)</button>
+        <a class="ghost tiny btnlink" href="card.html?pid=${encodeURIComponent(p.id)}" target="_blank" rel="noopener">Print pill chart</a>
         ${cfg().phone ? `<button class="link small" data-sim="${esc(p.id)}">or play a call in the browser</button>` : ''}
       </div>
       ${calls.length ? `<details class="calllog"><summary>Calls (${calls.length})</summary>${calls.map(c => `<div class="callrow"><b>${clock(c.at)} · ${esc(c.title)}</b> <span class="tag ${c.channel}">${c.channel === 'phone' ? 'real phone' : 'browser'}</span> · ${esc(c.outcome)}
@@ -561,7 +565,10 @@ function renderFollowups() {
   }).join('') || '<div class="pcard"><b>No patients yet.</b> <span class="sub">Speak a prescription in Prescribe and press Save &amp; send.</span></div>';
 
   $('#alerts').innerHTML = S.alerts.map(a => `<li class="alert"><b>${nameOf(a.pid)}</b>: ${esc(FLAG_EN[a.flag])} <small>${clock(a.at)} · said "${esc(a.text)}"</small></li>`).join('') || '<li class="empty">No red flags</li>';
-  $('#tickets').innerHTML = S.tickets.map((t, i) => `<li><b>${nameOf(t.pid)}</b>: "${esc(t.question)}" <small>${clock(t.at)}</small> ${t.status === 'open' ? `<button class="tiny" data-answer="${i}">Mark answered</button>` : '<span class="tag passed">answered</span>'}</li>`).join('') || '<li class="empty">No doubts waiting</li>';
+  const TICKET_TAG = { answered: 'answered', told: 'patient told' };
+  $('#tickets').innerHTML = S.tickets.map((t, i) => `<li><b>${nameOf(t.pid)}</b>: "${esc(t.question)}" <small>${clock(t.at)}</small>
+    ${t.status === 'open' ? `<span class="row-actions"><button class="tiny primary" data-reply="${i}">Answer by voice</button><button class="tiny" data-answer="${i}">Mark answered</button></span>` : `<span class="tag passed">${TICKET_TAG[t.status] ?? esc(t.status)}</span>`}
+    ${t.answer ? `<small class="answer">Doctor: "${esc(t.answer.doctorText)}"${t.answer.lang !== 'en' ? ` · patient hears: ${esc(t.answer.text)}` : ''}</small>` : ''}</li>`).join('') || '<li class="empty">No doubts waiting</li>';
   $('#jobs').innerHTML = S.jobs.filter(j => ['pending', 'due', 'calling', 'failed'].includes(j.status)).slice(0, 8).map(j => `<li><b>${when(j.at)}</b> · ${callName(j)} · ${nameOf(j.pid)} <span class="tag ${j.status}">${esc(j.status)}</span>${j.error ? `<small> ${esc(j.error)}</small>` : ''}</li>`).join('') || '<li class="empty">Nothing scheduled</li>';
   const smsOk = st => !['failed', 'not sent', 'undelivered'].includes(st);
   $('#messages').innerHTML = S.messages.slice(0, 8).map(m => `<li><span class="tag ${m.kind === 'asha' ? 'asha' : smsOk(m.status) ? 'sent' : 'failed'}">${m.kind === 'asha' ? 'ASHA list' : `SMS ${esc(m.status)}`}</span> to ${esc(m.to)}: ${esc(m.text.split('\n')[0])} <small>${clock(m.at)}${m.error ? ` · ${esc(m.error)}` : ''}</small></li>`).join('') || '<li class="empty">Nothing sent yet</li>';
@@ -571,8 +578,9 @@ function renderFollowups() {
 $('#view-followups').addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.answer) { await post('/api/tickets/answer', { index: Number(b.dataset.answer) }); return refresh(); }
-  if (b.dataset.play) { const j = S.jobs.find(x => x.id === b.dataset.play); if (j) enqueue(() => runSimCall(patient(j.pid), j.type, j.slot, j.retry, j.id)); return; }
+  if (b.dataset.answer) { const t = S.tickets[Number(b.dataset.answer)]; await post('/api/tickets/answer', t?.id ? { id: t.id } : { index: Number(b.dataset.answer) }); return refresh(); }
+  if (b.dataset.reply) return openAnswer(S.tickets[Number(b.dataset.reply)], Number(b.dataset.reply));
+  if (b.dataset.play) { const j = S.jobs.find(x => x.id === b.dataset.play); if (j) enqueue(() => runSimCall(patient(j.pid), j.type, j.slot, j.retry, j.id, j.answer)); return; }
   if (b.dataset.doubt) return enqueue(() => runSimCall(patient(b.dataset.doubt), 'doubt'));
   if (b.dataset.sim) return enqueue(() => runSimCall(patient(b.dataset.sim), 'explain', null));
   if (b.dataset.call) {
@@ -585,6 +593,42 @@ $('#view-followups').addEventListener('click', async e => {
   }
 });
 $('#resetBtn').onclick = async () => { await post('/api/reset', {}); refresh(); };
+
+// The doctor answers a doubt by voice (Wispr Flow types into the box, or the mic button).
+// CareRing puts it into the patient's language and phones it back.
+let answering = null;
+function openAnswer(t, index) {
+  if (!t) return;
+  answering = { t, index };
+  $('#ansQ').textContent = `${patient(t.pid)?.name ?? 'Patient'} asked: "${t.question}"`;
+  $('#ansText').value = '';
+  note('#ansNote', '');
+  $('#ansSend').disabled = false;
+  $('#answerDlg').showModal();
+  $('#ansText').focus();
+}
+$('#ansCancel').onclick = () => $('#answerDlg').close();
+$('#ansMic').onclick = () => {
+  if (!SR) return note('#ansNote', 'This browser has no speech recognition. Dictate with Wispr Flow into the box.', 'warn');
+  const r = new SR();
+  r.lang = 'en-IN'; r.interimResults = false;
+  r.onresult = e => { $('#ansText').value = `${$('#ansText').value} ${e.results[0][0].transcript}`.trim(); };
+  r.onend = () => note('#ansNote', '');
+  note('#ansNote', 'Listening…');
+  r.start();
+};
+$('#answerForm').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('#ansText').value.trim();
+  if (!text || !answering) return note('#ansNote', 'Say or type the answer first.', 'warn');
+  $('#ansSend').disabled = true;
+  note('#ansNote', 'Putting it into the patient’s language…');
+  const { t, index } = answering;
+  const r = await post('/api/tickets/answer', t.id ? { id: t.id, answer: text } : { index, answer: text });
+  if (!r.ok) { $('#ansSend').disabled = false; return note('#ansNote', (await r.json().catch(() => ({}))).error ?? 'Could not save the answer.', 'warn'); }
+  $('#answerDlg').close();
+  refresh();
+};
 
 // ---------- 3. the patient's phone, simulated in the browser ----------
 
@@ -703,8 +747,8 @@ async function report(call, s, out, jobId = null) {
 }
 
 // Every call type runs the shared engine in flows.js: clear replies by rules, everything else through the LLM.
-async function runSimCall(p, type, slot = null, retry = false, jobId = null) {
-  const s = startCall({ type, p, slot, retry });
+async function runSimCall(p, type, slot = null, retry = false, jobId = null, answer = null) {
+  const s = startCall({ type, p, slot, retry, answer });
   prewarm(allLines(s));
   const call = openSim(p, callName({ type, slot, retry }));
   if (type === 'doubt') { simUI('waiting'); addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`); await wait(3000); }

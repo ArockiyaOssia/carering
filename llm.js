@@ -178,6 +178,20 @@ export async function answerDoubt({ patient, plan, question }) {
   return { kind: answered ? 'answered' : 'ask_doctor', answer: answered ? o.answer.trim() : '', answer_english: String(o?.answer_english ?? ''), source };
 }
 
+// The doctor's own answer to a patient's doubt, put into the patient's spoken language. Translation only:
+// the model must not add, drop or soften anything the doctor said.
+const Said = z.object({ spoken: z.string(), english: z.string() });
+export async function translateForPatient({ patient, text }) {
+  const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
+  const system = `You translate a doctor's answer for an older patient in India who will hear it on a phone call.
+Translate faithfully into spoken, colloquial ${lang} in ${lang} script. Keep medicine names, numbers and doses exactly as given, in English letters.
+Do not add advice, drop anything, or change the meaning. Use short sentences. Put a plain English version of the doctor's answer in english.`;
+  const [o, source] = await ask('doubt', system, text, Said, 'Reply with only a JSON object: {"spoken": "", "english": ""}');
+  const spoken = String(o?.spoken ?? '').trim().slice(0, 600);
+  if (!spoken) throw new Error('empty translation');
+  return { text: spoken, en: String(o?.english ?? text).trim().slice(0, 600), lang: patient.lang === 'hi' ? 'hi' : 'ta', source };
+}
+
 // ---------- live phone conversation ----------
 
 const INTENTS = ['taken', 'not_taken', 'correct', 'incorrect', 'answered', 'off_topic', 'ask_doctor', 'red_flag', 'end_call', 'no_more_questions', 'unclear'];
