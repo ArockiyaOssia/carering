@@ -487,7 +487,7 @@ function showSent(b, j) {
   const smsOk = !['failed', 'not sent'].includes(j.sms.status);
   const items = [
     [true, 'Prescription saved', `${p.name}${p.age ? `, ${p.age}` : ''} · ${b.plan.medicines.length} tablet(s) · from your voice, no typing`],
-    [smsOk, smsOk ? `Tablet list texted to the pharmacy (+91 ${j.sms.to})` : 'Pharmacy text not sent', smsOk ? 'They can hand over the tablets without reading a handwritten slip' : (j.sms.to ? j.sms.error : 'No pharmacy number yet: add it in the bar above Save & send')],
+    [smsOk, smsOk ? `Tablet list texted to the pharmacy (+91 ${j.sms.to})` : 'Pharmacy text not sent', smsOk ? 'They can hand over the tablets without reading a handwritten slip' : (j.sms.to ? j.sms.error : 'No pharmacy number yet: add it in the pharmacy box next to Save & send')],
     [true, `Explain call to +91 ${p.phone} at ${clock(j.explainAt)}`, `In ${lang}, tablet by tablet, then "tell me how you'll take them"`],
     [true, `Daily dose calls at ${j.doses.map(d => SLOT_TIME[d.slot]).join(', ')}`, 'Reply by voice or keypad · family and ASHA worker alerted after 2 missed doses'],
   ];
