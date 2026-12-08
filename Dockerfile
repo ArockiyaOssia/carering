@@ -8,4 +8,5 @@ ENV PORT=3000
 ENV TZ=Asia/Kolkata
 EXPOSE 3000
 # Keys are optional: without them CareRing runs on offline rules and browser voices.
-CMD ["node", "--env-file-if-exists=.env", "server.js"]
+# IPv4 first: some networks stall Node on IPv6 routes to the LLM providers.
+CMD ["node", "--env-file-if-exists=.env", "--dns-result-order=ipv4first", "server.js"]
