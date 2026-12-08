@@ -88,7 +88,8 @@ npm test                  # parsing, intents, teach-back, whole conversations, T
 |---|---|---|
 | `SARVAM_API_KEY` | Natural Tamil and Hindi voice (Bulbul v3) in the browser and on real calls. Also the Sarvam-105B LLM for structuring dictation and answering doubts. | ₹100 free credits on signup, enough for the demo. Audio is cached in `.cache/tts`, so each line is generated once. |
 | `ANTHROPIC_API_KEY` | Uses Claude instead of Sarvam-105B as the LLM. | Paid |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | The "Ring a real phone" switch. | Trial credit. Calls go only to numbers verified in the Twilio console. |
+| `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN`, `PLIVO_FROM` | Real calls from an Indian number (used instead of Twilio when set). | About ₹0.4/min to Indian mobiles; needs an India-region Plivo account with KYC. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | The "Ring a real phone" switch, and SMS. | Trial credit. Calls go only to numbers verified in the Twilio console. |
 
 Without any keys, everything still runs on offline rules and the browser's voices. Use Microsoft Edge in that case, because Chrome has no Tamil voice.
 

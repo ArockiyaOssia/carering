@@ -1,4 +1,4 @@
-// Real outbound calls with Twilio: the same call engine as the simulator, spoken with Sarvam audio.
+// Real outbound calls with Plivo (Indian caller ID) or Twilio: the same call engine as the simulator, spoken with Sarvam audio.
 // The patient answers by voice or keypad (1 = taken, 2 = not yet, 9 = repeat).
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { startCall, drive, allLines, noAnswer } from './public/flows.js';
@@ -14,14 +14,26 @@ const HINTS = { // words patients say, to bias the phone line's speech recogniti
 const sessions = new Map(); // shortcut: in memory, lost on restart; fine for a demo server
 const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWILIO_AUTH_TOKEN, from: process.env.TWILIO_FROM });
 
-export const phoneReady = () => { const e = env(); return Boolean(e.sid && e.token && e.from && process.env.SARVAM_API_KEY); };
+const plivo = () => ({ id: process.env.PLIVO_AUTH_ID, token: process.env.PLIVO_AUTH_TOKEN, from: String(process.env.PLIVO_FROM ?? '').replace(/\D/g, '') });
+// Plivo wins when both are set: it has Indian numbers and costs a fraction of Twilio's India rate.
+export const phoneProvider = () => { const p = plivo(), e = env(); return p.id && p.token && p.from ? 'Plivo' : e.sid && e.token && e.from ? 'Twilio' : null; };
+export const phoneReady = () => Boolean(phoneProvider() && process.env.SARVAM_API_KEY);
+const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
 // X-Twilio-Signature: HMAC-SHA1 of the full URL plus sorted POST params, base64, keyed by the auth token.
 export function signatureOk(url, params, signature, token = env().token) {
   const data = url + Object.keys(params).sort().map(k => k + params[k]).join('');
   const expected = Buffer.from(createHmac('sha1', token).update(data, 'utf8').digest('base64'));
-  const given = Buffer.from(String(signature ?? ''));
-  return expected.length === given.length && timingSafeEqual(expected, given);
+  return same(expected, signature ?? '');
+}
+
+// X-Plivo-Signature-V3: HMAC-SHA256 of "<full URL>.<sorted POST params, name+value>.<nonce>", base64.
+// The header may hold several comma-separated signatures (one per active token); any match passes.
+export function plivoSignatureOk(url, params, nonce, signatures, token = plivo().token) {
+  const data = `${url}.${Object.keys(params).sort().map(k => k + params[k]).join('')}.${nonce}`;
+  const expected = createHmac('sha256', token).update(data, 'utf8').digest('base64');
+  return String(signatures ?? '').split(',').some(sig => same(expected, sig.trim()));
 }
 
 const xml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -32,7 +44,7 @@ async function twiml(session, out) {
   for (const l of out.say) {
     if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
     session.lines.push({ who: 'agent', text: l.text, en: l.en });
-    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch { audio += `<Say>${xml(l.en)}</Say>`; }
+    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch { audio += session.via === 'plivo' ? `<Speak>${xml(l.en)}</Speak>` : `<Say>${xml(l.en)}</Say>`; }
   }
   session.effects.push(...out.effects);
   let body;
@@ -44,7 +56,12 @@ async function twiml(session, out) {
     // Twilio does the line-side voice work: barge-in, end-of-speech detection and recognition, helped by hints.
     const keys = out.listen.mode === 'keys';
     const hints = [...s.meds.map(m => m.name), ...(HINTS[s.p.lang] ?? [])].join(',');
-    body = `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ` speechTimeout="auto" hints="${xml(hints)}"`} actionOnEmptyResult="true" action="${xml(`${base}/twilio/gather?id=${id}`)}">${audio}</Gather>`;
+    const action = xml(`${base}/${session.via}/gather?id=${id}`);
+    // Plivo: executionTimeout counts from the end of the prompt (5-60 s). With no input it runs the next element,
+    // so the Redirect reports the silence to the same action URL.
+    body = session.via === 'plivo'
+      ? `<GetInput action="${action}" method="POST" inputType="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" executionTimeout="${Math.min(60, Math.max(5, out.listen.timeout))}"${keys ? '' : ` speechEndTimeout="auto" hints="${xml(hints)}"`} redirect="true">${audio}</GetInput><Redirect method="POST">${action}</Redirect>`
+      : `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ` speechTimeout="auto" hints="${xml(hints)}"`} actionOnEmptyResult="true" action="${action}">${audio}</Gather>`;
   }
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
 }
@@ -65,7 +82,7 @@ export async function sendSms(to, body) {
   try {
     const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
       method: 'POST',
-      headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` },
+      headers: { authorization: basic(sid, token) },
       body: new URLSearchParams({ To: to, From: from, Body: body }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -77,52 +94,75 @@ export async function sendSms(to, body) {
 }
 
 export async function placeCall(base, { p, type, slot, retry, answer }, onDone) {
-  const { sid, token, from } = env();
+  const via = phoneProvider() === 'Plivo' ? 'plivo' : 'twilio';
   const id = randomUUID();
   const s = startCall({ type, p, slot, retry, answer });
-  const session = { id, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
+  const session = { id, via, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
   const lines = allLines(s);
   for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang);
-  // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
-  const body = new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` });
-  const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
-    method: 'POST',
-    headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` },
-    body,
-    signal: AbortSignal.timeout(15_000),
-  });
+  let r;
+  if (via === 'plivo') {
+    const { id: authId, token, from } = plivo();
+    // Plivo calls hangup_url at the end of every call, answered or not.
+    r = await fetch(`https://api.plivo.com/v1/Account/${authId}/Call/`, {
+      method: 'POST',
+      headers: { authorization: basic(authId, token), 'content-type': 'application/json' },
+      body: JSON.stringify({ from, to: `91${p.phone}`, answer_url: `${base}/plivo/voice?id=${id}`, answer_method: 'POST', hangup_url: `${base}/plivo/status?id=${id}`, hangup_method: 'POST', ring_timeout: 45 }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } else {
+    const { sid, token, from } = env();
+    // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
+    r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+      method: 'POST',
+      headers: { authorization: basic(sid, token) },
+      body: new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     sessions.delete(id);
     session.end = 'failed';
-    throw Object.assign(new Error(j.message || `Twilio ${r.status}`), { status: 400 }); // not 5xx: the tunnel would hide the message
+    throw Object.assign(new Error(j.message || j.error || `${phoneProvider()} ${r.status}`), { status: 400 }); // not 5xx: the tunnel would hide the message
   }
+  session.ref = j.request_uuid ?? j.sid; // the provider's id for this call, sent back in its callbacks
   session.status = 'dialing';
   return id;
 }
 
-// The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit still has room for the audio.
+// The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit (Plivo: 60 s) still has room for the audio.
 const talk = s => req => Promise.race([
   converse({ patient: { name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor }, plan: s.p.plan, ...req }),
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
 ]);
 
-// Twilio webhooks. Returns [status, contentType, body].
-// Form bodies can be decoded with or without turning '+' into a space; Twilio signs the original values.
+// Twilio and Plivo webhooks. Returns [status, contentType, body].
+// Form bodies can be decoded with or without turning '+' into a space; the provider signs the original values.
 const decodeForm = (raw, plusIsSpace) => Object.fromEntries(raw.split('&').filter(Boolean).map(kv => {
   const i = kv.indexOf('=');
   const dec = v => decodeURIComponent(plusIsSpace ? v.replace(/\+/g, ' ') : v);
   return i < 0 ? [dec(kv), ''] : [dec(kv.slice(0, i)), dec(kv.slice(i + 1))];
 }));
 
-export async function webhook(route, id, url, raw, signature) {
+export async function webhook(route, id, url, raw, headers) {
   const session = sessions.get(id);
   if (!session) return [404, 'text/plain', 'unknown call'];
   const params = decodeForm(raw, true);
   const full = session.base + url;
-  if (!signatureOk(full, params, signature) && !signatureOk(full, decodeForm(raw, false), signature)) {
+  if (session.via === 'plivo') {
+    const nonce = headers['x-plivo-signature-v3-nonce'], sig = headers['x-plivo-signature-v3'];
+    if (!plivoSignatureOk(full, params, nonce, sig) && !plivoSignatureOk(full, decodeForm(raw, false), nonce, sig)) {
+      // shortcut: V3 is checked from Plivo's docs only, not yet against a live call; until it is, a request that
+      // names this call's Plivo ids (returned only to us) on its unguessable per-call URL is accepted with a warning.
+      const known = (session.ref && params.RequestUUID === session.ref) || (session.callUuid && params.CallUUID === session.callUuid);
+      if (!known) return [403, 'text/plain', 'bad signature'];
+      console.warn(`plivo ${route}: signature mismatch, accepted on call id + Plivo call id (params: ${Object.keys(params).sort().join(',')})`);
+    }
+    session.callUuid ??= params.CallUUID;
+  } else if (!signatureOk(full, params, headers['x-twilio-signature']) && !signatureOk(full, decodeForm(raw, false), headers['x-twilio-signature'])) {
     // shortcut: the trial's first voice request can fail the signature check; the unguessable per-call
     // id plus our AccountSid still gate it. Remove once a paid account validates cleanly.
     if (params.AccountSid !== env().sid) return [403, 'text/plain', 'bad signature'];
@@ -131,24 +171,27 @@ export async function webhook(route, id, url, raw, signature) {
   const { s } = session;
   if (route === 'voice') {
     session.status = 'in call';
+    session.answered = true;
     return [200, 'text/xml', await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
+    const heard = params.SpeechResult || params.Speech, conf = params.Confidence || params.SpeechConfidenceScore; // Twilio || Plivo names
     const input = params.Digits ? { type: 'key', key: params.Digits }
-      : params.SpeechResult ? { type: 'speech', text: params.SpeechResult, conf: params.Confidence ? Number(params.Confidence) : null }
+      : heard ? { type: 'speech', text: heard, conf: conf ? Number(conf) : null }
         : { type: 'silence' };
     if (input.type === 'speech') session.lines.push({ who: 'patient', text: input.text, conf: input.conf, intent: classify(input.text).intent, via: 'phone' });
     else session.lines.push(input.type === 'key' ? { who: 'patient', text: `Pressed ${input.key}`, intent: 'keypad' } : { who: 'system', text: 'Silence' });
     return [200, 'text/xml', await twiml(session, await drive(s, input, talk(s)))];
   }
-  // status callback
+  // status callback (Twilio) or hangup callback (Plivo: sent once, at the end of every call)
   const st = params.CallStatus;
   session.status = st;
-  if (!session.end && ['busy', 'no-answer', 'failed', 'canceled'].includes(st)) {
-    const na = noAnswer(s);
-    session.lines.push({ who: 'system', text: `Not answered (${st})` });
+  const missed = ['busy', 'no-answer', 'failed', 'canceled'].includes(st) || (session.via === 'plivo' && !session.answered);
+  if (!session.end && missed) {
+    const na = noAnswer(s), why = params.HangupCauseName || params.HangupCause || st;
+    session.lines.push({ who: 'system', text: `Not answered (${why})` });
     session.effects.push(...na.effects);
-    finish(session, `not answered (${st})`);
-  } else if (!session.end && st === 'completed') finish(session, 'patient hung up');
+    finish(session, `not answered (${why})`);
+  } else if (!session.end && (st === 'completed' || session.via === 'plivo')) finish(session, 'patient hung up');
   return [200, 'text/xml', '<Response/>'];
 }

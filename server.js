@@ -1,4 +1,4 @@
-// CareRing server: serves public/, the AI and voice endpoints, and Twilio webhooks. No framework.
+// CareRing server: serves public/, the AI and voice endpoints, and Plivo / Twilio webhooks. No framework.
 // Run: npm start (reads .env). Every provider is optional; without keys the app runs on offline rules.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
-import { placeCall, webhook, phoneReady, liveCalls } from './phone.js';
+import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
 import { db, save, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
 import { SLOTS } from './public/core.js';
 
@@ -42,7 +42,7 @@ async function readBody(req) {
 }
 const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 
-// Twilio fetches call instructions from this base, so it must never come from a header a caller can set.
+// The phone provider fetches call instructions from this base, so it must never come from a header a caller can set.
 // It is PUBLIC_URL, Render's own address, or the Host that a tunnel agent on this same machine
 // (cloudflared, ngrok) forwards: the tunnel's edge routes by Host, so it can't be faked through the tunnel,
 // and requests from other machines (X-Forwarded-Host included) are ignored.
@@ -74,9 +74,9 @@ const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call" };
 async function callNow(pid, type, slot, retry, jobId, answer = null) {
   const p = patient(pid);
   if (!p) return 'unknown patient';
-  if (!phoneReady()) return 'Twilio keys not set: use the browser simulation';
+  if (!phoneReady()) return 'Phone keys not set (Plivo or Twilio): use the browser simulation';
   const base = publicBase();
-  if (!base) return 'Twilio cannot reach this laptop: set PUBLIC_URL to your tunnel address';
+  if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
     await placeCall(base, { p, type, slot, retry, answer }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
@@ -84,7 +84,7 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
 
-// Scheduler: every 5 s, place calls whose time has come. Without Twilio they wait as "due" for the browser simulation.
+// Scheduler: every 5 s, place calls whose time has come. Without phone keys they wait as "due" for the browser simulation.
 setInterval(async () => {
   for (const j of dueJobs()) {
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
@@ -116,7 +116,7 @@ async function route(req, res, url) {
   if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
-  const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
     return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
@@ -207,12 +207,13 @@ async function route(req, res, url) {
     return send(res, 200, await readFile(file), 'audio/mpeg');
   }
 
-  const hook = pathname.match(/^\/twilio\/(voice|gather|status)$/);
+  const hook = pathname.match(/^\/(twilio|plivo)\/(voice|gather|status)$/);
   if (req.method === 'POST' && hook) {
     const raw = await readBody(req);
     const params = Object.fromEntries(new URLSearchParams(raw));
-    const [status, type, body] = await webhook(hook[1], url.searchParams.get('id'), req.url, raw, req.headers['x-twilio-signature']);
-    console.log(`twilio ${hook[1]} -> ${status}`, [params.CallStatus, params.Digits && `digits ${params.Digits}`, params.SpeechResult && `heard "${params.SpeechResult}"`].filter(Boolean).join(', '));
+    const [status, type, body] = await webhook(hook[2], url.searchParams.get('id'), req.url, raw, req.headers);
+    const heard = params.SpeechResult || params.Speech;
+    console.log(`${hook[1]} ${hook[2]} -> ${status}`, [params.CallStatus, params.HangupCauseName, params.Digits && `digits ${params.Digits}`, heard && `heard "${heard}"`].filter(Boolean).join(', '));
     return send(res, status, body, type);
   }
 
@@ -232,5 +233,5 @@ http.createServer(async (req, res) => {
   }
 }).listen(PORT, () => {
   console.log(`CareRing on http://localhost:${PORT}`);
-  console.log(`  voice: ${voiceReady() ? 'Sarvam Bulbul' : 'browser'} | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? 'Twilio' : 'off'}`);
+  console.log(`  voice: ${voiceReady() ? 'Sarvam Bulbul' : 'browser'} | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? phoneProvider() : 'off'}`);
 });

@@ -154,6 +154,12 @@ const { signatureOk } = await import('./phone.js');
 const tw = { CallSid: 'CA1234567890ABCDE', Caller: '+14158675310', Digits: '1234', From: '+14158675310', To: '+18005551212' };
 assert.ok(signatureOk('https://example.com/myapp.php?foo=1&bar=2', tw, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
 assert.ok(!signatureOk('https://example.com/myapp.php?foo=1&bar=2', { ...tw, Digits: '9' }, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
+// Plivo V3: "<url>.<params sorted by name>.<nonce>"; the header may list several signatures.
+const { plivoSignatureOk } = await import('./phone.js');
+const pvUrl = 'https://example.com/plivo/gather?id=1', pvSig = 'r5RnDDC29VylPIatpDnj/1HzCbEIHGkN3zDC1L52dnY=';
+assert.ok(plivoSignatureOk(pvUrl, { Digits: '1', CallUUID: 'c-1' }, '12345', `old, ${pvSig}`, 'tok'));
+assert.ok(!plivoSignatureOk(pvUrl, { Digits: '2', CallUUID: 'c-1' }, '12345', pvSig, 'tok'));
+assert.ok(!plivoSignatureOk(pvUrl, { Digits: '1', CallUUID: 'c-1' }, '99999', pvSig, 'tok'));
 
 // LLM output is untrusted: cleanPlan keeps only valid fields.
 const { cleanPlan } = await import('./llm.js');

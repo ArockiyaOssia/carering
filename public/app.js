@@ -1,6 +1,6 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
 // 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
-// When no Twilio key is set, calls play in a simulated patient phone in the browser.
+// When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
 import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
@@ -37,7 +37,7 @@ function renderProviders() {
     ['Wispr Flow', true],
     [c.voice ? 'Sarvam voice' : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
     [c.llm ? c.llm : 'AI key not set', Boolean(c.llm)],
-    [c.phone ? 'Twilio calls + SMS' : 'Calls simulated (Twilio key not set)', c.phone],
+    [c.phone ? `${c.provider} calls${c.sms ? ' + SMS' : ''}` : 'Calls simulated (phone key not set)', c.phone],
   ];
   $('#providers').innerHTML = chips.map(([t, on]) => `<span class="prov ${on ? 'on' : ''}">${esc(t)}</span>`).join('');
   const open = S.alerts.length + S.tickets.filter(t => t.status === 'open').length;
@@ -719,7 +719,7 @@ async function ringWithRetry(p, call) {
 function openSim(p, title) {
   inCall = true;
   $('#simTitle').textContent = `${p.name}'s keypad phone`;
-  $('#simSub').textContent = `${title} · simulated in the browser${cfg().phone ? '' : ' (Twilio key not set)'}`;
+  $('#simSub').textContent = `${title} · simulated in the browser${cfg().phone ? '' : ' (phone key not set)'}`;
   $('#simCaller').textContent = `${p.doctor} Clinic`;
   $('#transcript').innerHTML = '';
   setChips([]);
