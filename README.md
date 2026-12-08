@@ -91,11 +91,12 @@ npm test                  # parsing, intents, teach-back, whole conversations, T
 | `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN`, `PLIVO_FROM` | Real calls from an Indian number (used instead of Twilio when set). | About ₹0.4/min to Indian mobiles; needs an India-region Plivo account with KYC. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | The "Ring a real phone" switch, and SMS. | Trial credit. Calls go only to numbers verified in the Twilio console. |
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Keeps patients, calls and doubts in Supabase (table SQL in `.env.example`), so a hosted server keeps them across restarts and deploys. Each Render service uses its own row, a local run the row `local`. | Supabase free plan |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Keeps patients, calls and doubts in Supabase (table SQL in `.env.example`), so a hosted server keeps them across restarts and deploys. Each Render service uses its own row, a local run the row `local`. | Supabase free plan |
 
 Without any keys, everything still runs on offline rules and the browser's voices. Use Microsoft Edge in that case, because Chrome has no Tamil voice.
 
-### Host it free (live link)
-`render.yaml` deploys the same Dockerfile to Render's free plan: open `https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering`, paste the keys you want (all optional), and deploy. The free plan sleeps after 15 idle minutes, so the first visit can take about a minute to wake up. Real phone calls stay off on the hosted demo; the phone simulator runs the same call engine. The hosted demo is shared by every visitor, so **Reset demo data** there clears only the patients your browser added.
+### Host it (live link)
+`render.yaml` deploys the same Dockerfile to Render's Starter plan in Singapore, the closest region to India: open `https://render.com/deploy?repo=https://github.com/ArockiyaOssia/carering`, paste the keys you want (all optional), and deploy. Starter never sleeps. On the free plan (change `plan: free`) the first visit after 15 idle minutes takes about a minute, and without the Supabase keys the data is lost on every restart. Real phone calls stay off on the hosted demo; the phone simulator runs the same call engine. The hosted demo is shared by every visitor, so **Reset demo data** there clears only the patients your browser added.
 
 ### Real phone calls
 Twilio has to reach your laptop, so the app needs a public HTTPS URL:
