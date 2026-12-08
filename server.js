@@ -7,8 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
-import { db, save, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
 import { SLOTS } from './public/core.js';
+
+await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
+// Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => flush().finally(() => process.exit(0)));
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PORT = Number(process.env.PORT) || 3000;

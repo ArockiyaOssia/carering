@@ -193,4 +193,24 @@ assert.equal(store.db.patients.length, 0);
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.
 assert.deepEqual(cleanEffects([{ kind: 'dose', status: 'taken' }, { kind: 'dose', status: 'hacked' }, { kind: 'alert', flag: 'zzz', text: 'x'.repeat(999) }, { kind: 'sms', to: '1' }, { kind: 'ticket', question: '' }, { kind: 'lang', lang: 'fr' }]),
   [{ kind: 'dose', status: 'taken' }, { kind: 'alert', flag: 'other', text: 'x'.repeat(200) }]);
+// Supabase copy, with fetch stubbed: a failed load never writes; a good load replaces the state, and saves upsert it.
+const sent = [];
+let table = 404;
+globalThis.fetch = async (url, init = {}) => {
+  sent.push({ url: String(url), method: init.method ?? 'GET', body: init.body });
+  if (init.method === 'POST') return new Response(null, { status: 201 });
+  return new Response(table === 200 ? JSON.stringify([{ data: { patients: [{ id: 'z' }] } }]) : '{"code":"PGRST205"}', { status: table });
+};
+Object.assign(process.env, { SUPABASE_URL: 'https://x.supabase.co/', SUPABASE_SECRET_KEY: 'k' });
+await store.load();
+store.save(); await store.flush();
+assert.deepEqual(sent.map(s => s.method), ['GET']);
+table = 200;
+await store.load();
+assert.deepEqual(store.db.patients, [{ id: 'z' }]);
+store.db.patients.push({ id: 'y' });
+store.save(); await store.flush();
+const up = sent.at(-1);
+assert.ok(up.method === 'POST' && up.url === 'https://x.supabase.co/rest/v1/carering_state' && JSON.parse(up.body).id === 'local');
+assert.deepEqual(JSON.parse(up.body).data.patients.map(p => p.id), ['z', 'y']);
 console.log('server checks passed');

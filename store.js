@@ -30,6 +30,52 @@ export function save() {
   db.jobs = db.jobs.filter(j => !['done', 'failed'].includes(j.status) || now - j.at < 2 * day); // finished jobs are not kept forever
   writeFileSync(`${FILE}.tmp`, JSON.stringify(db));
   renameSync(`${FILE}.tmp`, FILE);
+  push();
+}
+
+// Optional Supabase copy (SUPABASE_URL + SUPABASE_SECRET_KEY): hosts like Render lose data/db.json on every restart.
+// The server keeps working from memory; the copy is written in the background, so requests never wait on it.
+// shortcut: the whole state is one JSON row rewritten on each change; move to real tables if it grows past a few MB.
+let sb = null, timer = null, writing = Promise.resolve();
+const supabase = (query, init = {}) => fetch(`${sb.url}/rest/v1/carering_state${query}`, {
+  ...init, signal: AbortSignal.timeout(10_000),
+  headers: { apikey: sb.key, authorization: `Bearer ${sb.key}`, 'content-type': 'application/json', ...init.headers },
+});
+// Load the saved copy before the server starts. Writing is switched on only after a good load,
+// so a failed load can never overwrite the saved data with an empty state.
+export async function load() {
+  const url = process.env.SUPABASE_URL?.replace(/\/$/, ''), key = process.env.SUPABASE_SECRET_KEY;
+  sb = null;
+  if (!url || !key) return;
+  const row = process.env.RENDER_SERVICE_NAME ?? 'local'; // each Render service its own row: a local run never touches live data
+  for (let attempt = 1; ; attempt++) {
+    try {
+      sb = { url, key, row: null };
+      const r = await supabase(`?id=eq.${encodeURIComponent(row)}&select=data`);
+      if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 120)}`), { status: r.status });
+      const [saved] = await r.json();
+      if (saved) db = { ...empty(), ...saved.data };
+      sb.row = row;
+      if (!saved) push(0); // first run: keep what we have
+      return console.log(`state: Supabase row "${row}" (${db.patients.length} patients)`);
+    } catch (e) {
+      sb = null;
+      if (e.status < 500 || attempt === 3) return console.warn(`Supabase not used, state stays in ${FILE} (${e.message})`);
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+}
+function push(delay = 1000) { if (sb?.row && !timer) timer = setTimeout(flush, delay).unref(); }
+// Write the current state now (also on shutdown). Writes run one at a time; a failed one is retried in 10 s.
+export function flush() {
+  clearTimeout(timer); timer = null;
+  if (!sb?.row) return writing;
+  return writing = writing.then(async () => {
+    try {
+      const r = await supabase('', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ id: sb.row, data: db, updated_at: new Date().toISOString() }) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    } catch (e) { console.warn(`Supabase save failed, retrying in 10 s (${e.message})`); push(10_000); }
+  });
 }
 // pids given: clear only those patients and everything about them (the hosted demo is shared, so one
 // visitor's Reset must not wipe another's patients). No pids: clear everything.
