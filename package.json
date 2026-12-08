@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env --dns-result-order=ipv4first server.js",
-    "test": "node test.js"
+    "test": "node test.js",
+    "smoke": "node --env-file-if-exists=.env smoke.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
