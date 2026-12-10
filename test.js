@@ -154,6 +154,12 @@ const { signatureOk } = await import('./phone.js');
 const tw = { CallSid: 'CA1234567890ABCDE', Caller: '+14158675310', Digits: '1234', From: '+14158675310', To: '+18005551212' };
 assert.ok(signatureOk('https://example.com/myapp.php?foo=1&bar=2', tw, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
 assert.ok(!signatureOk('https://example.com/myapp.php?foo=1&bar=2', { ...tw, Digits: '9' }, 'L/OH5YylLD5NRKLltdqwSvS0BnU=', '12345'));
+// Plivo V3: "<url>.<params sorted by name>.<nonce>"; the header may list several signatures.
+const { plivoSignatureOk } = await import('./phone.js');
+const pvUrl = 'https://example.com/plivo/gather?id=1', pvSig = 'r5RnDDC29VylPIatpDnj/1HzCbEIHGkN3zDC1L52dnY=';
+assert.ok(plivoSignatureOk(pvUrl, { Digits: '1', CallUUID: 'c-1' }, '12345', `old, ${pvSig}`, 'tok'));
+assert.ok(!plivoSignatureOk(pvUrl, { Digits: '2', CallUUID: 'c-1' }, '12345', pvSig, 'tok'));
+assert.ok(!plivoSignatureOk(pvUrl, { Digits: '1', CallUUID: 'c-1' }, '99999', pvSig, 'tok'));
 
 // LLM output is untrusted: cleanPlan keeps only valid fields.
 const { cleanPlan } = await import('./llm.js');
@@ -187,4 +193,24 @@ assert.equal(store.db.patients.length, 0);
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.
 assert.deepEqual(cleanEffects([{ kind: 'dose', status: 'taken' }, { kind: 'dose', status: 'hacked' }, { kind: 'alert', flag: 'zzz', text: 'x'.repeat(999) }, { kind: 'sms', to: '1' }, { kind: 'ticket', question: '' }, { kind: 'lang', lang: 'fr' }]),
   [{ kind: 'dose', status: 'taken' }, { kind: 'alert', flag: 'other', text: 'x'.repeat(200) }]);
+// Supabase copy, with fetch stubbed: a failed load never writes; a good load replaces the state, and saves upsert it.
+const sent = [];
+let table = 404;
+globalThis.fetch = async (url, init = {}) => {
+  sent.push({ url: String(url), method: init.method ?? 'GET', body: init.body });
+  if (init.method === 'POST') return new Response(null, { status: 201 });
+  return new Response(table === 200 ? JSON.stringify([{ data: { patients: [{ id: 'z' }] } }]) : '{"code":"PGRST205"}', { status: table });
+};
+Object.assign(process.env, { SUPABASE_URL: 'https://x.supabase.co/', SUPABASE_SECRET_KEY: 'k' });
+await store.load();
+store.save(); await store.flush();
+assert.deepEqual(sent.map(s => s.method), ['GET']);
+table = 200;
+await store.load();
+assert.deepEqual(store.db.patients, [{ id: 'z' }]);
+store.db.patients.push({ id: 'y' });
+store.save(); await store.flush();
+const up = sent.at(-1);
+assert.ok(up.method === 'POST' && up.url === 'https://x.supabase.co/rest/v1/carering_state' && JSON.parse(up.body).id === 'local');
+assert.deepEqual(JSON.parse(up.body).data.patients.map(p => p.id), ['z', 'y']);
 console.log('server checks passed');

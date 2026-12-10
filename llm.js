@@ -10,12 +10,13 @@ const CLAUDE_MODEL = 'claude-opus-5-5';
 const PROVIDERS = {
   groq: { name: 'Groq gpt-oss-120b', env: 'GROQ_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', effort: true },
   cerebras: { name: 'Cerebras gpt-oss-120b', env: 'CEREBRAS_KEY', url: 'https://api.cerebras.ai/v1/chat/completions', model: 'gpt-oss-120b', effort: true },
-  gemini: { name: 'Gemini Flash-Lite', env: 'GOOGLE_KEY', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-flash-lite-latest' },
+  gemini: { name: 'Gemini Flash-Lite', env: 'GOOGLE_KEY', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-flash-lite-latest', timeout: 4_000 }, // answers in about 1 s but sometimes stalls: give up early
   openrouter: { name: 'OpenRouter Gemma', env: 'OPENROUTER_KEY', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'google/gemma-4-31b-it:free' },
   sarvam: { name: 'Sarvam-105B', env: 'SARVAM_API_KEY', url: 'https://api.sarvam.ai/v1/chat/completions', model: 'sarvam-105b' },
 };
-// English extraction wants speed; spoken Tamil/Hindi answers want the strongest Indic writer first.
-const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['gemini', 'groq', 'cerebras', 'sarvam', 'openrouter'] };
+// Fastest first: in-call replies must come back in about a second. Gemini writes slightly better Tamil/Hindi but
+// stalls often, so it is the fallback; the doctor still approves every translated answer before it is phoned.
+const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['groq', 'cerebras', 'gemini', 'sarvam', 'openrouter'] };
 
 // GROQ_KEY, GROQ_KEY_2, GROQ_KEY_3 ... (any numbered suffix)
 const keysFor = env => Object.keys(process.env).filter(k => k === env || new RegExp(`^${env}_\\d+$`).test(k)).sort().map(k => process.env[k]).filter(Boolean);
@@ -80,7 +81,7 @@ Approved plan (JSON): ${JSON.stringify(plan)}`;
 const nextKey = {}; // per provider: which key to try first, so load spreads across keys
 
 // OpenAI-compatible chat call, provider by provider. 429/401/403 tries the provider's next key;
-// any other failure (or a 12 s stall) moves on to the next provider. Returns [parsed JSON, provider name].
+// any other failure (or a stall: 12 s, or the provider's own timeout) moves on to the next provider. Returns [parsed JSON, provider name].
 async function chatJson(task, system, user, schema) {
   const errors = [];
   for (const id of available(task)) {
@@ -98,7 +99,7 @@ async function chatJson(task, system, user, schema) {
             response_format: { type: 'json_schema', json_schema: { name: 'result', schema } },
             ...(p.effort && { reasoning_effort: 'low' }),
           }),
-          signal: AbortSignal.timeout(12_000),
+          signal: AbortSignal.timeout(p.timeout ?? 12_000),
         });
         if ([401, 402, 403, 429].includes(r.status)) { errors.push(`${p.name} key ${k + 1}: ${r.status}`); continue; }
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
