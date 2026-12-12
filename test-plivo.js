@@ -138,7 +138,13 @@ assert.ok(xml.includes('<GetInput ') && xml.includes('inputType="dtmf"') && !xml
 [, , xml] = await hook('gather', id3, { ...CALL3, Digits: '2' });
 assert.ok(noisy[0]?.effects.some(e => e.kind === 'retry'), JSON.stringify(noisy[0]?.effects));
 
-// 9. Not answered: Plivo sends only the hangup callback; the dose is marked by the no-answer rule.
+// 9. Not answered the first time: a call-back is booked, nothing is marked missed yet.
+plivoReply = { status: 201, body: { request_uuid: 'req-4a' } };
+const first = [];
+const id4a = await placeCall(BASE, { p, type: 'dose', slot: 'morning' }, s => first.push(s));
+await hook('status', id4a, { ...CALL, CallUUID: 'call-4a', RequestUUID: 'req-4a', CallStatus: 'busy', HangupCauseName: 'User Busy' });
+assert.deepEqual([first[0].end, first[0].effects], ['not answered (User Busy): calling back', [{ kind: 'retry', minutes: 30 }]]);
+// Not answered on the call-back too: Plivo sends only the hangup callback; the dose is marked by the no-answer rule.
 plivoReply = { status: 201, body: { request_uuid: 'req-4' } };
 const missed = [];
 const id4 = await placeCall(BASE, { p, type: 'dose', slot: 'morning', retry: true }, s => missed.push(s));

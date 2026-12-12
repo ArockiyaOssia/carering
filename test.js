@@ -145,7 +145,7 @@ out = step(call, sp('இல்ல'));
 assert.ok(out.end && !out.effects.some(e => e.kind === 'teach'), JSON.stringify(out));
 assert.ok(allLines(startCall({ type: 'answer', p: saroja, answer })).some(l => l.text === answer.text));
 const { noAnswer } = await import('./public/flows.js');
-assert.equal(noAnswer(startCall({ type: 'answer', p: saroja, answer })).effects[0].kind, 'asha');
+assert.equal(noAnswer(startCall({ type: 'answer', p: saroja, answer })).effects[0].kind, 'family');
 
 console.log('all checks passed');
 
@@ -190,6 +190,29 @@ store.answerTicket(old, { text: 'x', en: 'x', lang: 'en' });
 assert.ok(old.id && store.db.jobs.some(j => j.type === 'answer' && j.ticket === old.id));
 store.reset();
 assert.equal(store.db.patients.length, 0);
+// Who hears what: the family contact and the doctor, never a pharmacy.
+const fam = { name: 'Fam Test', age: 60, phone: '9000000001', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', family: { name: 'Karthik', relation: 'son', phone: '9000000002' }, plan: { medicines: [{ name: 'Glycomet', strength: '500', times: ['morning'], food: 'after', days: 30 }], warnings: [] } };
+await store.savePrescription(fam);
+assert.deepEqual(store.db.messages.map(m => [m.kind, m.to]), [['family', '+91 9000000002']]);
+assert.ok(store.db.messages[0].text.includes('Glycomet') && !/pharmacy/i.test(JSON.stringify(store.db)), 'the family hears the plan; no pharmacy anywhere');
+const msgs = () => store.db.messages.slice(0, 3).map(m => m.kind);
+await store.recordCall({ pid: fam.phone, type: 'dose', slot: 'morning', retry: true, lines: [], outcome: 'missed', effects: [{ kind: 'dose', status: 'missed' }], channel: 'phone' });
+assert.ok(store.db.messages[0].kind === 'family' && store.db.messages[0].text.includes('not taken'), 'one missed tablet time: the family is told');
+await store.recordCall({ pid: fam.phone, type: 'dose', slot: 'morning', retry: true, lines: [], outcome: 'missed', effects: [{ kind: 'dose', status: 'missed' }], channel: 'phone' });
+assert.ok(store.db.alerts.some(a => a.pid === fam.phone && a.flag === 'missed'), "two in a row: a red alert on the doctor's board");
+assert.deepEqual(msgs().slice(0, 2), ['doctor', 'family']);
+store.db.settings.doctorPhone = '9000000003';
+await store.recordCall({ pid: fam.phone, type: 'dose', slot: 'morning', lines: [], outcome: 'red flag', effects: [{ kind: 'alert', flag: 'chest', text: 'nenju vali' }], channel: 'phone' });
+assert.deepEqual(store.db.messages.slice(0, 2).map(m => [m.kind, m.to]), [['doctor', '+91 9000000003'], ['family', '+91 9000000002']], 'a danger sign texts the doctor and the family');
+await store.recordCall({ pid: fam.phone, type: 'explain', lines: [], outcome: 'doubt', effects: [{ kind: 'ticket', question: 'Can I stop Glycomet?' }], channel: 'phone' });
+assert.ok(store.db.tickets[0].question === 'Can I stop Glycomet?' && store.db.messages[0].kind === 'family' && store.db.messages[0].text.includes('Can I stop Glycomet?'), 'a doubt reaches the doctor and the family');
+// A first unanswered doctor's-answer call is retried with the same answer.
+store.answerTicket(store.db.tickets[0], { text: 'Do not stop.', en: 'Do not stop.', lang: 'en' });
+const aj = store.db.jobs.find(j => j.type === 'answer' && j.pid === fam.phone);
+await store.recordCall({ pid: fam.phone, type: 'answer', lines: [], outcome: 'not answered (busy): calling back', effects: [{ kind: 'retry', minutes: 30 }], channel: 'phone', jobId: aj.id });
+assert.ok(store.db.jobs.some(j => j.type === 'answer' && j.retry && j.answer?.text === 'Do not stop.' && j.ticket === aj.ticket), 'the retry still carries the answer');
+store.db.settings.doctorPhone = '';
+store.reset();
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.
 assert.deepEqual(cleanEffects([{ kind: 'dose', status: 'taken' }, { kind: 'dose', status: 'hacked' }, { kind: 'alert', flag: 'zzz', text: 'x'.repeat(999) }, { kind: 'sms', to: '1' }, { kind: 'ticket', question: '' }, { kind: 'lang', lang: 'fr' }]),
   [{ kind: 'dose', status: 'taken' }, { kind: 'alert', flag: 'other', text: 'x'.repeat(200) }]);

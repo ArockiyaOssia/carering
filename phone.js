@@ -216,10 +216,11 @@ export async function webhook(route, id, url, raw, headers) {
   session.status = st;
   const missed = ['busy', 'no-answer', 'failed', 'canceled'].includes(st) || (session.via === 'plivo' && !session.answered);
   if (!session.end && missed) {
-    const na = noAnswer(s), why = params.HangupCauseName || params.HangupCause || st;
+    // The first time nobody picks up, call back later; only a second miss counts (as in the browser demo).
+    const why = params.HangupCauseName || params.HangupCause || st;
     session.lines.push({ who: 'system', text: `Not answered (${why})` });
-    session.effects.push(...na.effects);
-    finish(session, `not answered (${why})`);
+    session.effects.push(...(s.retry ? noAnswer(s).effects : [{ kind: 'retry', minutes: 30 }]));
+    finish(session, `not answered (${why})${s.retry ? '' : ': calling back'}`);
   } else if (!session.end && (st === 'completed' || session.via === 'plivo')) finish(session, 'patient hung up');
   return [200, type, '<Response/>'];
 }

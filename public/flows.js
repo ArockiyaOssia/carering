@@ -18,10 +18,10 @@ const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p,
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
-  if (s.type === 'answer') return { end: "not answered twice: ASHA to pass on the doctor's answer", effects: [{ kind: 'asha', text: `${s.p.name} did not answer the doctor's call-back. Please tell them: ${s.answer?.en ?? ''}`.slice(0, 200) }] };
+  if (s.type === 'answer') return { end: "not answered twice: family told the doctor's answer", effects: [{ kind: 'family', text: `${s.p.name} did not answer ${s.p.doctor}'s call-back. The doctor's answer: ${s.answer?.en ?? ''}`.slice(0, 200) }] };
   return s.type === 'dose'
     ? { end: 'missed: no answer twice', effects: [{ kind: 'dose', status: 'missed' }] }
-    : { end: 'not answered twice: ASHA asked to visit', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'asha', text: `${s.p.name} did not answer the call twice. Please explain the new prescription on your visit.` }] };
+    : { end: 'not answered twice: family asked to help', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'family', text: `We could not reach ${s.p.name} to explain the new tablets from ${s.p.doctor}. Please help them with it, or ask them to call the clinic.` }] };
 }
 
 // What the LLM is told the agent is waiting for, per phase.
@@ -76,9 +76,9 @@ export function step(s, input) {
     if (s.type === 'explain') {
       const ok = !s.wrong.length;
       effect({ kind: 'teach', status: ok ? 'passed' : 'partly' });
-      if (!ok) effect({ kind: 'asha', text: `${s.p.name} was unsure about ${s.wrong.join(', ')}. Please go over these tablets on your visit.` });
+      if (!ok) effect({ kind: 'family', text: `${s.p.name} was unsure about ${s.wrong.join(', ')}. Please go over these tablets with them today.` });
       add('close');
-      return finish(ok ? 'understood every tablet' : `unsure about ${s.wrong.join(', ')}: ASHA to follow up`);
+      return finish(ok ? 'understood every tablet' : `unsure about ${s.wrong.join(', ')}: family and doctor told`);
     }
     add('bye');
     return finish(s.questions ? `answered ${s.questions} question(s)` : 'no questions');

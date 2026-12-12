@@ -12,7 +12,7 @@ export const EXPLAIN_DELAY_MS = 60_000; // explain call one minute after "Save &
 export const RETRY_MS = 60_000; // "call back in 30 minutes", compressed to one minute for the demo
 const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
 
-const empty = () => ({ settings: { pharmacyPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [] });
+const empty = () => ({ settings: { doctorPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [], reports: [] });
 export let db = (() => {
   if (!existsSync(FILE)) return empty();
   try { return { ...empty(), ...JSON.parse(readFileSync(FILE, 'utf8')) }; } catch (e) {
@@ -115,6 +115,14 @@ export function answerTicket(ticket, answer) {
 
 const medLine = m => `${m.name} ${m.strength} - ${m.times.map(t => SLOT_TIME[t]).join(' & ')}${m.food !== 'any' ? `, ${m.food} food` : ''}, ${m.days} days`;
 
+// Who hears about the patient: the doctor (the Follow-ups board, plus a text for urgent things when the doctor's
+// mobile is set) and the family contact the doctor entered (a text). Nobody else gets the patient's details.
+const toFamily = (p, text) => message(p.id, 'family', p.family?.phone, text);
+async function toDoctor(p, text, urgent = false) {
+  if (urgent && db.settings.doctorPhone) await message(p.id, 'doctor', db.settings.doctorPhone, text);
+  else db.messages.unshift({ pid: p.id, kind: 'doctor', to: p.doctor, text, at: Date.now(), status: 'listed' });
+}
+
 async function message(pid, kind, to, text) {
   const result = to ? await sendSms(`+91${to}`, text) : { status: 'not sent', error: 'no number' };
   db.messages.unshift({ pid, kind, to: to ? `+91 ${to}` : '-', text, at: Date.now(), ...result });
@@ -122,21 +130,20 @@ async function message(pid, kind, to, text) {
   return result;
 }
 
-// "Save & send": store the plan, text the pharmacy, schedule the explain call and daily dose calls.
+// "Save & send": store the plan, tell the family contact, schedule the explain call and daily dose calls.
 export async function savePrescription(p) {
   const existing = patient(p.phone);
   const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now() };
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
-  const pharmacy = db.settings.pharmacyPhone;
-  const sms = await message(record.id, 'pharmacy', pharmacy,
-    `CareRing Rx from ${record.doctor} for ${record.name}${record.age ? ` (${record.age})` : ''}, +91 ${record.phone}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWarning signs: ${record.plan.warnings.join(', ')}` : ''}`);
+  const sms = await toFamily(record,
+    `${record.doctor} prescribed for ${record.name}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWatch for: ${record.plan.warnings.join(', ')}` : ''}\nCareRing will call ${record.name} to explain and at each tablet time. You will hear from us if a tablet is missed, a doubt comes up or a danger sign is reported.`);
   const at = Date.now() + EXPLAIN_DELAY_MS;
   schedule(record.id, 'explain', at);
   const slots = ['morning', 'afternoon', 'night'].filter(s => record.plan.medicines.some(m => m.times.includes(s)));
   for (const slot of slots) schedule(record.id, 'dose', nextSlot(slot), slot);
   save();
-  return { replaced: Boolean(existing), sms: { to: pharmacy, ...sms }, explainAt: at, doses: slots.map(slot => ({ slot, at: nextSlot(slot) })) };
+  return { replaced: Boolean(existing), sms: { to: record.family?.phone ?? '', ...sms }, explainAt: at, doses: slots.map(slot => ({ slot, at: nextSlot(slot) })) };
 }
 
 const streak = pid => { let n = 0; const d = db.doses.filter(x => x.pid === pid); for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) n++; return n; };
@@ -156,13 +163,16 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
     if (e.kind === 'dose') { db.doses.push({ pid, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
     else if (e.kind === 'teach') p.teach = e.status;
     else if (e.kind === 'lang' && ['ta', 'hi'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
-    else if (e.kind === 'asha') db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: e.text, at, status: 'listed' });
-    else if (e.kind === 'retry') schedule(pid, type, at + RETRY_MS, slot, true);
+    else if (e.kind === 'family') { await toFamily(p, `CareRing (${p.doctor} clinic): ${e.text}`); await toDoctor(p, e.text); }
+    else if (e.kind === 'retry') { const j = jobId && db.jobs.find(x => x.id === jobId); schedule(pid, type, at + RETRY_MS, slot, true, j?.answer ? { ticket: j.ticket, answer: j.answer } : {}); } // an answer call keeps its answer
     else if (e.kind === 'alert') {
       db.alerts.unshift({ pid, flag: e.flag, text: e.text, at });
-      db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at, status: 'listed' });
-      await message(pid, 'family', p.family?.phone, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. Advised hospital or 108. Please check on them now.`);
-    } else if (e.kind === 'ticket') db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+      await toFamily(p, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. We advised hospital or 108. Please check on them now.`);
+      await toDoctor(p, `Urgent: ${p.name} reported ${FLAG_EN[e.flag]} (said "${e.text}"). Advised hospital or 108; family told.`, true);
+    } else if (e.kind === 'ticket') {
+      db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+      await toFamily(p, `CareRing: ${p.name} asked ${p.doctor} a question: "${e.question}". The doctor's answer will reach them by phone.`);
+    }
   }
   // The doctor's answer reached the patient: the doubt is closed.
   if (type === 'answer' && jobId) {
@@ -171,9 +181,16 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   }
   // A dose call that is not a retry comes back tomorrow at the same time.
   if (type === 'dose' && !retry && jobId) schedule(pid, 'dose', nextSlot(slot, at + 60_000), slot);
-  if (missed && streak(pid) === 2) {
-    db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `${p.name} missed 2 doses in a row. Please check the pill count on your visit.`, at, status: 'listed' });
-    await message(pid, 'family', p.family?.phone, `CareRing: ${p.name} has missed two tablet times in a row (latest: ${slot} dose). Please give them a call. - ${p.doctor} clinic`);
+  // A missed tablet time: the family hears every time; two in a row is a red alert for the doctor too.
+  if (missed) {
+    const n = streak(pid);
+    await toFamily(p, n >= 2
+      ? `CareRing: ${p.name} has missed ${n} tablet times in a row (latest: ${SLOT_TIME[slot] ?? slot}). Please call them now. - ${p.doctor} clinic`
+      : `CareRing: ${p.name} has not taken the ${SLOT_TIME[slot] ?? slot} tablets yet, even after our second call. Please remind them. - ${p.doctor} clinic`);
+    if (n === 2) {
+      db.alerts.unshift({ pid, flag: 'missed', text: `missed ${n} tablet times in a row`, at });
+      await toDoctor(p, `${p.name} missed ${n} tablet times in a row; family told.`, true);
+    }
   }
   save();
 }
@@ -188,7 +205,7 @@ export function cleanEffects(list) {
       case 'dose': case 'teach': return EFFECT_STATUS[e.kind].includes(e.status) ? { kind: e.kind, status: e.status } : null;
       case 'lang': return ['ta', 'hi'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
-      case 'asha': return str(e.text, 200) ? { kind: 'asha', text: str(e.text, 200) } : null;
+      case 'family': return str(e.text, 200) ? { kind: 'family', text: str(e.text, 200) } : null;
       case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
       case 'alert': return { kind: 'alert', flag: e.flag in FLAG_EN ? e.flag : 'other', text: str(e.text, 200) };
       default: return null;

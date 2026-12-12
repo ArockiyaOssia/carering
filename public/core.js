@@ -238,6 +238,7 @@ const RED = {
   faint: ['fainted', 'fainting', 'unconscious', 'behosh', 'மயங்கி', 'बेहोश'],
 };
 export const FLAG_EN = { giddy: 'giddiness', chest: 'chest pain', breath: 'breathlessness', swelling: 'leg swelling', faint: 'fainting', other: 'a danger sign' };
+export const ALERT_EN = { ...FLAG_EN, missed: 'missed tablets' }; // what the doctor's board shows: danger signs plus missed doses
 
 const OTHER = ['amma illa', 'ayya illa', 'appa illa', 'avanga illa', 'veliya poi', 'wrong number', 'not at home', 'not here', 'ghar pe nahi', 'ghar par nahi',
   'அம்மா இல்ல', 'ஐயா இல்ல', 'அப்பா இல்ல', 'அவங்க இல்ல', 'வெளியே போயிருக்காங்க', 'வெளிய போயிருக்காங்க', 'घर पर नहीं', 'घर पे नहीं', 'वो नहीं है', 'वह नहीं है'];
@@ -418,7 +419,7 @@ const TPL = {
   correct: c => [`ரொம்ப சரி ${honour(c.p)}!`, 'बिल्कुल सही जी!', 'Exactly right!'],
   fix: () => ['ஒரு சின்ன திருத்தம்.', 'एक बात ठीक कर लीजिए।', 'One small correction.'],
   tryAgain: () => ['இன்னொரு தடவை சொல்லுங்க.', 'एक बार फिर बताइए।', 'Please tell me once more.'],
-  teachFail: c => [`பரவாயில்ல ${honour(c.p)}, ASHA அக்கா வீட்டுக்கு வந்து சொல்லுவாங்க.`, 'कोई बात नहीं जी, आशा दीदी घर आकर समझा देंगी।', 'No problem, the ASHA worker will visit and explain.'],
+  teachFail: c => [`பரவாயில்ல ${honour(c.p)}, உங்க வீட்டுல இருக்கவங்க கிட்டயும் டாக்டர் கிட்டயும் சொல்றேன், அவங்க திரும்ப சொல்லுவாங்க.`, 'कोई बात नहीं जी, मैं आपके घरवालों और डॉक्टर को बता दूँगी, वो फिर से समझा देंगे।', 'No problem, I will tell your family and the doctor; they will go over it with you again.'],
   close: c => [`நன்றி ${honour(c.p)}. மாத்திரை நேரத்துக்கு நான் கூப்பிடுவேன். சந்தேகம்னா இந்த நம்பருக்கு மிஸ்டு கால் குடுங்க.`, 'धन्यवाद जी। दवाई के समय मैं फ़ोन करूँगी। कोई सवाल हो तो इस नंबर पर मिस्ड कॉल दीजिए।', "Thank you. I'll call at each tablet time. For any doubt, give a missed call to this number."],
   doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} மாத்திரை நேரம்: ${names(c.meds)}. சாப்டீங்களா?`, `${c.p.name} जी, ${HI_SLOT[c.slot]} की दवाई का समय हो गया: ${names(c.meds)}। ले ली?`, `It's your ${c.slot} tablet time: ${names(c.meds)}. Have you taken it?`],
   doseThanks: c => [`சரி, ${names(c.meds)} சாப்டீங்க. நன்றி ${honour(c.p)}.`, `ठीक है, ${names(c.meds)} ले ली। धन्यवाद जी।`, `Noted, you took ${names(c.meds)}. Thank you.`],
@@ -431,7 +432,7 @@ const TPL = {
   flagConfirm: c => [TA_FLAG[c.flag], HI_FLAG[c.flag], EN_FLAG[c.flag]],
   redAction: () => ['உடனே ஹாஸ்பிட்டலுக்கு போங்க, இல்லனா 108-க்கு கூப்பிடுங்க. உங்க வீட்டுக்கும் தகவல் சொல்றேன்.', 'तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए। मैं आपके घरवालों को भी बता रही हूँ।', "Go to hospital now or call 108. I'm informing your family too."],
   doubtOpen: c => [`சொல்லுங்க ${honour(c.p)}, என்ன சந்தேகம்?`, 'बोलिए जी, क्या सवाल है?', "Tell me, what's your doubt?"],
-  refill: c => [`ஆமா ${honour(c.p)}, ${c.med.name} ${taDur(c.med.days)} சாப்பிடணும். பார்மசில வாங்கிக்கோங்க.`, `हाँ जी, ${c.med.name} ${hiDur(c.med.days)} लेनी है। केमिस्ट से ले लीजिए।`, `Yes, ${c.med.name} is for ${enDur(c.med.days)}. Please buy more at the pharmacy.`],
+  refill: c => [`ஆமா ${honour(c.p)}, ${c.med.name} ${taDur(c.med.days)} சாப்பிடணும். வீட்டுல சொல்லி வாங்கிக்கோங்க, நானும் சொல்லிடறேன்.`, `हाँ जी, ${c.med.name} ${hiDur(c.med.days)} लेनी है। घरवालों से मँगवा लीजिए, मैं भी उन्हें बता दूँगी।`, `Yes, ${c.med.name} is for ${enDur(c.med.days)}. Ask your family to get more; I will tell them too.`],
   offPlan: c => [`இதை ${c.doctor} கிட்ட கேட்டு சொல்றேன். அதுவரைக்கும் மாத்திரையை நிறுத்தாதீங்க.`, `यह मैं ${c.doctor} से पूछकर बताती हूँ। तब तक दवाई बंद मत कीजिए।`, `I'll ask ${c.doctor} and call you back. Until then, don't stop your tablets.`],
   bye: c => [`நன்றி ${honour(c.p)}, வணக்கம்.`, 'धन्यवाद जी, नमस्ते।', 'Thank you, goodbye.'],
   describe: c => [`${c.med.name}: ${lookText('ta', c.med)}. ${taTimes(c.med.times)} சாப்பிடணும்.`, `${c.med.name}: ${lookText('hi', c.med)}। ${hiTimes(c.med.times)} लेनी है।`, `${c.med.name} is the ${lookText('en', c.med)}, taken ${enTimes(c.med.times)}.`],

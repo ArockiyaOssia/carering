@@ -127,9 +127,12 @@ async function route(req, res, url) {
   }
   if (req.method === 'POST' && pathname === '/api/prescriptions') return send(res, 200, await savePrescription(checkPrescription(await readJson(req))));
   if (req.method === 'POST' && pathname === '/api/settings') {
-    const { pharmacyPhone } = await readJson(req);
-    if (pharmacyPhone && !MOBILE.test(String(pharmacyPhone))) return send(res, 400, { error: 'Pharmacy number must be a 10-digit mobile' });
-    db.settings.pharmacyPhone = String(pharmacyPhone ?? ''); save();
+    const b = await readJson(req);
+    if ('doctorPhone' in b) {
+      if (b.doctorPhone && !MOBILE.test(String(b.doctorPhone))) return send(res, 400, { error: "The doctor's number must be a 10-digit mobile" });
+      db.settings.doctorPhone = String(b.doctorPhone ?? '');
+    }
+    save();
     return send(res, 200, db.settings);
   }
   if (req.method === 'POST' && pathname === '/api/calls/now') {
