@@ -61,7 +61,8 @@ await check('doubt answer', async () => {
 });
 
 // The doubt round trip: a call raises a doubt, the doctor answers, the answer is put into Tamil, approved, and booked as a call.
-if (config.phone || config.sms) skip('doubt round trip', 'the server has real calls or SMS on');
+if (!('phone' in config)) skip('doubt round trip', 'server config not read, so calls may be on');
+else if (config.phone || config.sms) skip('doubt round trip', 'the server has real calls or SMS on');
 else if (local) skip('doubt round trip', 'Reset on a local server clears every patient');
 else {
   const pid = '9999999999'; // test patient, removed at the end

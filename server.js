@@ -50,7 +50,7 @@ const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 // It is PUBLIC_URL, Render's own address, or the Host that a tunnel agent on this same machine
 // (cloudflared, ngrok) forwards: the tunnel's edge routes by Host, so it can't be faked through the tunnel,
 // and requests from other machines (X-Forwarded-Host included) are ignored.
-const TUNNEL_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok\.app|ngrok\.io)$/i;
+const TUNNEL_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io)$/i;
 const allowedHost = h => TUNNEL_HOST.test(h) || String(process.env.ALLOWED_HOSTS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(h.toLowerCase());
 const fromThisMachine = req => /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress ?? '');
 let seenBase = null;

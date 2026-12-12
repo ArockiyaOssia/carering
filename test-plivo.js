@@ -1,5 +1,6 @@
 // Plivo phone calls end to end, offline: Plivo's API and Sarvam's voice are stubbed, nothing is dialled.
-// Covers placing the call, the signed webhooks, the call XML Plivo runs, keypad, speech, silence, hang-ups and missed calls.
+// Covers placing the call, the signed webhooks, the call XML Plivo runs, keypad, recorded speech heard by Sarvam,
+// silence, hang-ups and missed calls.
 // Run: npm test
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -12,12 +13,15 @@ for (const k of Object.keys(process.env)) if (/^(TWILIO_|GROQ|CEREBRAS|GEMINI|OP
 Object.assign(process.env, { PLIVO_AUTH_ID: 'MATESTID', PLIVO_AUTH_TOKEN: 'test-token', PLIVO_FROM: '+91 80 1234 5678', SARVAM_API_KEY: 'test', CARERING_TTS_DIR: mkdtempSync(`${tmpdir()}/carering-tts-`) });
 
 const calls = []; // every request sent out
+const heardNext = []; // what Sarvam "hears" in the next recordings
 let plivoReply = { status: 201, body: { api_id: 'a1', message: 'call fired', request_uuid: 'req-1' } };
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
   calls.push({ url, init });
   if (url === 'https://api.sarvam.ai/text-to-speech') return Response.json({ audios: [Buffer.from('fake mp3').toString('base64')] });
   if (url.startsWith('https://api.plivo.com/')) return Response.json(plivoReply.body, { status: plivoReply.status });
+  if (url.startsWith('https://media.plivo.com/')) return url.includes('late') && calls.filter(c => c.url === url).length === 1 ? new Response('', { status: 404 }) : new Response('RIFF fake wav');
+  if (url === 'https://api.sarvam.ai/speech-to-text') return Response.json({ transcript: heardNext.shift() ?? '', language_code: init.body.get('language_code') });
   return new Response('offline', { status: 503 }); // LLMs: the call engine falls back to its rules
 };
 
@@ -69,28 +73,28 @@ assert.equal((await hook('voice', id, { ...CALL, RequestUUID: 'someone-else', Ca
 assert.equal((await hook('voice', id, { ...CALL, RequestUUID: 'r', CallUUID: 'x' }, signed(CALL, `/plivo/voice?id=${id}`, 'wrong-token')))[0], 403);
 assert.deepEqual(done, [], 'a refused webhook changes nothing');
 
-// 4. Answered: Plivo gets a GetInput in Tamil that plays our Sarvam audio, keypad and speech both open.
+// 4. Answered: Plivo plays our Sarvam audio, then records the reply (Plivo's own recognition refuses Tamil and Hindi).
 let [status, type, xml] = await hook('voice', id, { ...CALL, CallStatus: 'in-progress' });
-assert.deepEqual([status, type], [200, 'text/xml']);
-assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?><Response><GetInput '), xml);
-const getInput = xml.match(/<GetInput ([^>]*)>/)[1];
-const attr = name => getInput.match(new RegExp(`${name}="([^"]*)"`))?.[1];
-assert.equal(attr('action'), `${BASE}/plivo/gather?id=${id}`);
-assert.deepEqual([attr('method'), attr('inputType'), attr('language'), attr('numDigits'), attr('speechEndTimeout'), attr('redirect')], ['POST', 'dtmf speech', 'ta-IN', '1', 'auto', 'true']);
-assert.ok(Number(attr('executionTimeout')) >= 5 && Number(attr('executionTimeout')) <= 60);
-assert.ok(attr('hints').includes('Glycomet') && attr('hints').includes('எடுத்துட்டேன்'), 'hints carry the tablet names and Tamil replies');
+assert.deepEqual([status, type], [200, 'application/xml; charset=utf-8']);
+assert.ok(xml.startsWith('<Response><Play>'), xml); // no XML declaration: the form Plivo's live calls accepted
 assert.match(xml, new RegExp(`<Play>${BASE}/tts/[0-9a-f]{24}\\.mp3</Play>`));
-assert.ok(xml.endsWith(`</GetInput><Redirect method="POST">${BASE}/plivo/gather?id=${id}</Redirect></Response>`), 'silence goes back to the same action');
+const record = xml.match(/<Record ([^>]*)\/>/)?.[1] ?? '';
+const attr = name => record.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+assert.equal(attr('action'), `${BASE}/plivo/gather?id=${id}`);
+assert.deepEqual([attr('method'), attr('fileFormat'), attr('timeout'), attr('playBeep'), attr('redirect')], ['POST', 'wav', '3', 'false', 'true']);
+assert.ok(!xml.includes('language=') && !xml.includes('<GetInput'), 'no Plivo speech recognition');
+assert.ok(xml.endsWith(`/><Redirect method="POST">${BASE}/plivo/gather?id=${id}</Redirect></Response>`), 'silence goes back to the same action');
 assert.equal(liveCalls()[0].status, 'in call');
 
-// 5. Silence (the Redirect posts no input): the question is asked again.
-[status, , xml] = await hook('gather', id, { ...CALL, CallStatus: 'in-progress' });
-assert.ok(status === 200 && xml.includes('<GetInput '), xml);
+// 5. Silence (a recording too short to hold a reply; an empty post from the Redirect is the same): asked again.
+[status, , xml] = await hook('gather', id, { ...CALL, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/r0.wav', RecordingDuration: '0', RecordingDurationMs: '150' });
+assert.ok(status === 200 && xml.includes('<Record '), xml);
+assert.ok(!calls.some(c => c.url.endsWith('/r0.wav')), 'a recording too short to hold a reply is not downloaded');
 assert.deepEqual(done, []);
 
 // 6. Keypad 1 = taken: thanks, hang up, and the result is handed over once.
 [status, , xml] = await hook('gather', id, { ...CALL, CallStatus: 'in-progress', InputType: 'dtmf', Digits: '1' });
-assert.ok(status === 200 && xml.includes('<Hangup/>') && !xml.includes('<GetInput'), xml);
+assert.ok(status === 200 && xml.includes('<Hangup/>') && !xml.includes('<Record'), xml);
 assert.equal(done.length, 1);
 assert.ok(done[0].effects.some(e => e.kind === 'dose' && e.status === 'taken'), JSON.stringify(done[0]));
 // Plivo's hangup callback afterwards does not report the call a second time.
@@ -98,27 +102,39 @@ assert.ok(done[0].effects.some(e => e.kind === 'dose' && e.status === 'taken'), 
 assert.deepEqual([status, xml, done.length], [200, '<Response/>', 1]);
 assert.equal(liveCalls().length, 0);
 
-// 7. Speech: a Tamil "taken" with Plivo's field names (Speech, SpeechConfidenceScore).
+// 7. Speech: the reply is recorded, downloaded with our keys (waiting if the file is not ready yet) and heard by Sarvam in Tamil.
 nonce = 0;
 plivoReply = { status: 201, body: { request_uuid: 'req-2' } };
 const said = [];
 const id2 = await placeCall(BASE, { p, type: 'dose', slot: 'night' }, s => said.push(s));
 const CALL2 = { ...CALL, CallUUID: 'call-2', RequestUUID: 'req-2' };
 await hook('voice', id2, { ...CALL2, CallStatus: 'in-progress' });
-[status, , xml] = await hook('gather', id2, { ...CALL2, InputType: 'speech', Speech: 'எடுத்துட்டேன் மா', SpeechConfidenceScore: '0.91' });
+heardNext.push('எடுத்துட்டேன் மா');
+const rec = 'https://media.plivo.com/v1/Account/MATESTID/Recording/late-1.wav';
+[status, , xml] = await hook('gather', id2, { ...CALL2, RecordUrl: rec, RecordingDuration: '2', RecordingDurationMs: '2100', RecordingID: 'late-1' });
 assert.ok(xml.includes('<Hangup/>'), xml);
+const downloads = calls.filter(c => c.url === rec);
+assert.equal(downloads.length, 2, 'retried once while the file was not ready');
+assert.equal(downloads[1].init.headers.authorization, `Basic ${Buffer.from('MATESTID:test-token').toString('base64')}`);
+assert.equal(calls.filter(c => c.url.includes('speech-to-text')).at(-1).init.body.get('language_code'), 'ta-IN');
 assert.ok(said[0].effects.some(e => e.kind === 'dose' && e.status === 'taken'));
-assert.ok(said[0].lines.some(l => l.who === 'patient' && l.text === 'எடுத்துட்டேன் மா' && l.conf === 0.91), 'the transcript keeps what the patient said');
+assert.ok(said[0].lines.some(l => l.who === 'patient' && l.text === 'எடுத்துட்டேன் மா'), 'the transcript keeps what the patient said');
+// A recording link that is not Plivo's never gets our keys.
+const sent = calls.length;
+await hook('gather', id2, { ...CALL2, RecordUrl: 'https://evil.example/plivo.com/x.wav', RecordingDurationMs: '2000' });
+assert.ok(calls.slice(sent).every(c => !c.url.includes('evil')), 'no request to a foreign recording URL');
 
-// 8. Two unclear replies on a noisy line: keypad only (1 = taken, 2 = not yet), no speech hints.
+// 8. Two unheard replies on a noisy line: keypad only (1 = taken, 2 = not yet), with no speech language.
 plivoReply = { status: 201, body: { request_uuid: 'req-3' } };
 const noisy = [];
 const id3 = await placeCall(BASE, { p, type: 'dose', slot: 'morning' }, s => noisy.push(s));
 const CALL3 = { ...CALL, CallUUID: 'call-3', RequestUUID: 'req-3' };
 await hook('voice', id3, CALL3);
-await hook('gather', id3, { ...CALL3, Speech: 'ம்ம்', SpeechConfidenceScore: '0.2' });
-[, , xml] = await hook('gather', id3, { ...CALL3, Speech: 'சா', SpeechConfidenceScore: '0.2' });
-assert.ok(xml.includes('inputType="dtmf"') && !xml.includes('hints='), xml);
+const mumble = n => ({ ...CALL3, RecordUrl: `https://media.plivo.com/v1/Account/MATESTID/Recording/m${n}.wav`, RecordingDurationMs: '1200' });
+heardNext.push('ம்ம்', 'சா');
+await hook('gather', id3, mumble(1));
+[, , xml] = await hook('gather', id3, mumble(2));
+assert.ok(xml.includes('<GetInput ') && xml.includes('inputType="dtmf"') && !xml.includes('language=') && !xml.includes('<Record'), xml);
 [, , xml] = await hook('gather', id3, { ...CALL3, Digits: '2' });
 assert.ok(noisy[0]?.effects.some(e => e.kind === 'retry'), JSON.stringify(noisy[0]?.effects));
 
@@ -132,11 +148,17 @@ assert.equal(missed.length, 1);
 assert.equal(missed[0].end, 'not answered (No Answer)');
 assert.deepEqual(missed[0].effects, [{ kind: 'dose', status: 'missed' }]);
 
-// 10. A Hindi patient's call listens in Hindi.
+// 10. Explain call: "press 1 for Tamil, 2 for Hindi" is keypad only; after 2 the replies are heard in Hindi.
 plivoReply = { status: 201, body: { request_uuid: 'req-5' } };
-const id5 = await placeCall(BASE, { p: { ...p, lang: 'hi' }, type: 'dose', slot: 'morning' }, () => {});
-[, , xml] = await hook('voice', id5, { ...CALL, CallUUID: 'call-5', RequestUUID: 'req-5' });
-assert.ok(xml.includes('language="hi-IN"'), xml);
+const id5 = await placeCall(BASE, { p, type: 'explain' }, () => {});
+const CALL5 = { ...CALL, CallUUID: 'call-5', RequestUUID: 'req-5' };
+[, , xml] = await hook('voice', id5, CALL5);
+assert.ok(xml.startsWith('<Response><GetInput ') && xml.includes('inputType="dtmf"') && !xml.includes('language='), xml);
+[, , xml] = await hook('gather', id5, { ...CALL5, Digits: '2' });
+assert.ok(xml.includes('<Record '), xml);
+heardNext.push('सुबह और रात');
+await hook('gather', id5, { ...CALL5, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/h1.wav', RecordingDurationMs: '1800' });
+assert.equal(calls.filter(c => c.url.includes('speech-to-text')).at(-1).init.body.get('language_code'), 'hi-IN');
 
 // 11. Plivo refuses the call (bad keys, no credit): the error reaches the doctor and no call is left hanging.
 plivoReply = { status: 401, body: { error: 'Authentication failed' } };

@@ -4,7 +4,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { startCall, drive, allLines, noAnswer } from './public/flows.js';
 import { converse } from './llm.js';
 import { classify } from './public/core.js';
-import { tts, prewarm } from './voice.js';
+import { tts, prewarm, stt } from './voice.js';
 
 const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
 const HINTS = { // words patients say, to bias the phone line's speech recognition
@@ -57,13 +57,19 @@ async function twiml(session, out) {
     const keys = out.listen.mode === 'keys';
     const hints = [...s.meds.map(m => m.name), ...(HINTS[s.p.lang] ?? [])].join(',');
     const action = xml(`${base}/${session.via}/gather?id=${id}`);
-    // Plivo: executionTimeout counts from the end of the prompt (5-60 s). With no input it runs the next element,
-    // so the Redirect reports the silence to the same action URL.
+    // Plivo's own speech recognition refuses Tamil and Hindi (a live call hung up on language="hi-IN", 8012), so on Plivo
+    // the keypad steps use GetInput (keys only) and a spoken reply is recorded and heard by Sarvam, like the browser demo.
+    // GetInput's executionTimeout counts from the end of the prompt (5-60 s); Record stops after 3 s of silence.
+    // With no input either runs the next element, so the Redirect reports the silence to the same action URL.
+    const plivoKeys = keys || s.phase === 'lang'; // "press 1 for Tamil": the language is not known yet
     body = session.via === 'plivo'
-      ? `<GetInput action="${action}" method="POST" inputType="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" executionTimeout="${Math.min(60, Math.max(5, out.listen.timeout))}"${keys ? '' : ` speechEndTimeout="auto" hints="${xml(hints)}"`} redirect="true">${audio}</GetInput><Redirect method="POST">${action}</Redirect>`
+      ? (plivoKeys
+        ? `<GetInput action="${action}" method="POST" inputType="dtmf" numDigits="1" executionTimeout="${Math.min(60, Math.max(5, out.listen.timeout))}" redirect="true">${audio}</GetInput>`
+        : `${audio}<Record action="${action}" method="POST" fileFormat="wav" maxLength="20" timeout="3" playBeep="false" redirect="true"/>`) + `<Redirect method="POST">${action}</Redirect>`
       : `<Gather input="${keys ? 'dtmf' : 'dtmf speech'}" language="${LANG[s.p.lang]}" numDigits="1" timeout="${out.listen.timeout}"${keys ? '' : ` speechTimeout="auto" hints="${xml(hints)}"`} actionOnEmptyResult="true" action="${action}">${audio}</Gather>`;
   }
-  return `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
+  // Plivo: the form its own examples use, and the one its live calls accepted.
+  return session.via === 'plivo' ? `<Response>${body}</Response>` : `<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`;
 }
 
 // The call is over (once): hand the transcript and decisions to the caller.
@@ -139,6 +145,26 @@ const talk = s => req => Promise.race([
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
 ]);
 
+// A Plivo recording of the patient's reply, heard by Sarvam. Returns '' for silence or when it cannot be heard.
+async function hear(params, lang) {
+  if (Number(params.RecordingDurationMs ?? params.RecordingDuration * 1000) < 400) return '';
+  // Our Plivo keys go with the download, so only ever to Plivo's own hosts.
+  if (!/^https:\/\/([a-z0-9-]+\.)*plivo\.com\//i.test(params.RecordUrl)) { console.warn('plivo recording URL not on plivo.com: ignored'); return ''; }
+  const t = Date.now(), { id, token } = plivo();
+  try {
+    let r;
+    for (let i = 0; i < 6; i++) { // the action can arrive a moment before the file is ready
+      r = await fetch(params.RecordUrl, { headers: { authorization: basic(id, token) }, signal: AbortSignal.timeout(5000) });
+      if (r.status !== 404) break;
+      await new Promise(ok => setTimeout(ok, 250));
+    }
+    if (!r.ok) throw new Error(`recording HTTP ${r.status}`);
+    const { transcript } = await stt(Buffer.from(await r.arrayBuffer()), lang);
+    console.log(`plivo heard "${transcript}" in ${Date.now() - t} ms`);
+    return transcript;
+  } catch (e) { console.warn(`plivo recording not heard: ${e.message}`); return ''; }
+}
+
 // Twilio and Plivo webhooks. Returns [status, contentType, body].
 // Form bodies can be decoded with or without turning '+' into a space; the provider signs the original values.
 const decodeForm = (raw, plusIsSpace) => Object.fromEntries(raw.split('&').filter(Boolean).map(kv => {
@@ -169,19 +195,21 @@ export async function webhook(route, id, url, raw, headers) {
     console.warn(`twilio ${route}: signature mismatch, accepted on call id + AccountSid (params: ${Object.keys(params).sort().join(',')})`);
   }
   const { s } = session;
+  const type = session.via === 'plivo' ? 'application/xml; charset=utf-8' : 'text/xml';
   if (route === 'voice') {
     session.status = 'in call';
     session.answered = true;
-    return [200, 'text/xml', await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
+    return [200, type, await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
-    const heard = params.SpeechResult || params.Speech, conf = params.Confidence || params.SpeechConfidenceScore; // Twilio || Plivo names
+    const heard = params.SpeechResult || params.Speech || (params.RecordUrl && !params.Digits ? await hear(params, s.p.lang) : '');
+    const conf = params.Confidence || params.SpeechConfidenceScore; // Twilio || Plivo names
     const input = params.Digits ? { type: 'key', key: params.Digits }
       : heard ? { type: 'speech', text: heard, conf: conf ? Number(conf) : null }
         : { type: 'silence' };
     if (input.type === 'speech') session.lines.push({ who: 'patient', text: input.text, conf: input.conf, intent: classify(input.text).intent, via: 'phone' });
     else session.lines.push(input.type === 'key' ? { who: 'patient', text: `Pressed ${input.key}`, intent: 'keypad' } : { who: 'system', text: 'Silence' });
-    return [200, 'text/xml', await twiml(session, await drive(s, input, talk(s)))];
+    return [200, type, await twiml(session, await drive(s, input, talk(s)))];
   }
   // status callback (Twilio) or hangup callback (Plivo: sent once, at the end of every call)
   const st = params.CallStatus;
@@ -193,5 +221,5 @@ export async function webhook(route, id, url, raw, headers) {
     session.effects.push(...na.effects);
     finish(session, `not answered (${why})`);
   } else if (!session.end && (st === 'completed' || session.via === 'plivo')) finish(session, 'patient hung up');
-  return [200, 'text/xml', '<Response/>'];
+  return [200, type, '<Response/>'];
 }
