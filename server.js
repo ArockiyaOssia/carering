@@ -10,6 +10,7 @@ import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phon
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, saveReport, callReport } from './store.js';
 import { SLOTS } from './public/core.js';
 import { checkTerms } from './public/medterms.js';
+import { attachStreams } from './stream.js';
 
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
 setVoiceChoice(db.settings.voice);
@@ -85,7 +86,7 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[answer?.report ? 'report' : type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry, answer }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
+    await placeCall(base, { p, type, slot, retry, answer, live: db.settings.callMode === 'live' }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
@@ -286,7 +287,7 @@ async function route(req, res, url) {
   send(res, 200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream');
 }
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     await route(req, res, new URL(req.url, 'http://localhost'));
   } catch (e) {
@@ -294,7 +295,9 @@ http.createServer(async (req, res) => {
     if (!e.status) console.warn(`${req.method} ${req.url}: ${e.stack}`);
     send(res, e.status ?? 400, { error: e.status ? e.message : 'bad request' });
   }
-}).listen(PORT, () => {
+});
+attachStreams(server); // live calls: Plivo's audio stream WebSocket at /plivo/stream
+server.listen(PORT, () => {
   console.log(`CareRing on http://localhost:${PORT}`);
-  console.log(`  voice: ${Object.entries(voiceProviders()).filter(([, on]) => on).map(([p]) => p).join(' + ') || 'browser'} (${voiceChoice()} first) | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? phoneProvider() : 'off'}`);
+  console.log(`  voice: ${Object.entries(voiceProviders()).filter(([, on]) => on).map(([p]) => p).join(' + ') || 'browser'} (${voiceChoice()} first) | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? `${phoneProvider()}${db.settings.callMode === 'live' ? ' (live conversation)' : ''}` : 'off'}`);
 });

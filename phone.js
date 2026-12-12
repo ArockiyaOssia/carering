@@ -73,7 +73,7 @@ async function twiml(session, out) {
 }
 
 // The call is over (once): hand the transcript and decisions to the caller.
-function finish(session, outcome) {
+export function finish(session, outcome) {
   if (session.end) return;
   session.end = outcome;
   session.onDone?.(session);
@@ -99,15 +99,26 @@ export async function sendSms(to, body) {
   }
 }
 
-export async function placeCall(base, { p, type, slot, retry, answer }, onDone) {
+export const callSession = id => sessions.get(id);
+
+// Hang up a Plivo call from our side (a live audio stream keeps the call open until then).
+export async function hangup(session) {
+  const { id, token } = plivo();
+  if (!session.callUuid) return;
+  const r = await fetch(`https://api.plivo.com/v1/Account/${id}/Call/${session.callUuid}/`, { method: 'DELETE', headers: { authorization: basic(id, token) }, signal: AbortSignal.timeout(10_000) }).catch(e => ({ ok: false, status: e.message }));
+  if (!r.ok && r.status !== 404) console.warn(`plivo hangup: ${r.status}`);
+}
+
+// live: a natural conversation over a Plivo audio stream (stream.js) instead of turn-by-turn XML. Plivo only.
+export async function placeCall(base, { p, type, slot, retry, answer, live = false }, onDone) {
   const via = phoneProvider() === 'Plivo' ? 'plivo' : 'twilio';
   const id = randomUUID();
   const s = startCall({ type, p, slot, retry, answer });
-  const session = { id, via, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
+  const session = { id, via, s, base, live: live && via === 'plivo', lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
   const lines = allLines(s);
-  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang);
+  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3');
   let r;
   if (via === 'plivo') {
     const { id: authId, token, from } = plivo();
@@ -140,7 +151,7 @@ export async function placeCall(base, { p, type, slot, retry, answer }, onDone) 
 }
 
 // The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit (Plivo: 60 s) still has room for the audio.
-const talk = s => req => Promise.race([
+export const talk = s => req => Promise.race([
   converse({ patient: { name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor }, plan: s.p.plan, ...req }),
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
 ]);
@@ -199,6 +210,8 @@ export async function webhook(route, id, url, raw, headers) {
   if (route === 'voice') {
     session.status = 'in call';
     session.answered = true;
+    // Live: Plivo streams the line both ways over a WebSocket (stream.js); the call stays up until we hang up.
+    if (session.live) return [200, type, `<Response><Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">${xml(`${session.base.replace(/^http/, 'ws')}/plivo/stream?id=${id}`)}</Stream></Response>`];
     return [200, type, await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
