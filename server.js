@@ -65,7 +65,7 @@ function checkPrescription(b) {
   if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
   const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
   return {
-    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: 'Dr. Meena',
+    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',
     family: { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: MOBILE.test(String(p.family?.phone)) ? String(p.family.phone) : '' },
     plan: {
       medicines: meds.slice(0, 12).map(m => ({ name: str(m.name, 40), strength: str(m.strength, 20), times: (m.times ?? []).filter(t => SLOTS.includes(t)), food: ['before', 'after', 'any'].includes(m.food) ? m.food : 'any', days: Number(m.days) || 0, colour: str(m.colour, 12), shape: str(m.shape, 12) })),
@@ -135,6 +135,8 @@ async function route(req, res, url) {
       db.settings.doctorPhone = String(b.doctorPhone ?? '');
     }
     if (['sarvam', 'elevenlabs'].includes(b.voice)) { db.settings.voice = b.voice; setVoiceChoice(b.voice); }
+    if ('doctorName' in b) db.settings.doctorName = String(b.doctorName ?? '').trim().slice(0, 40);
+    if (['turns', 'live'].includes(b.callMode)) db.settings.callMode = b.callMode;
     save();
     return send(res, 200, db.settings);
   }

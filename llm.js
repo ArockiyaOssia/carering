@@ -280,10 +280,11 @@ Rules:
 2. Fix misheard medical words only when the context makes the intended word clear; the list of close matches below can help. Every change of a word goes in corrections (heard, corrected, why in a few words). Do not list pure punctuation or capitalisation fixes.
 3. Anything you cannot make out, or a value that looks wrong (impossible dose, level or number), goes in uncertain, and keep the doctor's words in the report.
 4. Write in formal medical English, in short clear sentences, using standard terms and abbreviations (L4-L5, HbA1c, ORIF). Keep the doctor's meaning exactly; do not soften or strengthen it.
-5. title: the study or report name, e.g. "MRI Lumbar Spine" or "Discharge Summary". impression: the conclusion the doctor stated (for radiology, the impression; for others, the diagnosis), else "". advice: the doctor's advice or follow-up, else "".
-6. results: for lab reports, one row per test with value, unit, reference range if said, and flag; otherwise an empty list.
-7. patient_name "", age 0, sex "" when not said.
-8. patient_summary: 2 to 4 short sentences for the patient in plain everyday English (no jargon, no abbreviations), saying what the report found and what to do next, only from what the doctor said. No new advice, no prognosis, no reassurance the doctor did not give.`;
+5. Use the section headings listed for the kind, in that order, and only those that have content. Lab values go only in results, never repeated in sections.
+6. title: the study or report name, e.g. "MRI Lumbar Spine" or "Discharge Summary". impression: the conclusion the doctor stated (for radiology, the impression; for lab reports, the remarks; for others, the diagnosis), else "". advice: the doctor's advice or follow-up, else "".
+7. results: for lab reports, one row per test with value, unit, reference range if said, and flag; otherwise an empty list.
+8. patient_name "", age 0, sex "" when not said.
+9. patient_summary: 2 to 4 short sentences spoken to the patient as "you", in plain everyday English (no jargon, no abbreviations, no spine levels like L4-L5: say "lower back"), saying what the report found and what to do next, only from what the doctor said. No new advice, no prognosis, no reassurance the doctor did not give.`;
 }
 
 const str = (v, n) => String(v ?? '').trim().slice(0, n);

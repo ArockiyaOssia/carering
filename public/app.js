@@ -1,9 +1,11 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
-// 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
+// 2) The server texts the family contact and schedules the calls. 3) Follow-ups shows what the calls found.
+// Reports: the doctor speaks any medical report and shares it (reports.js). Settings: doctor, voice, call style.
 // When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
 import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
+import { initReports } from './reports.js';
 
 const SPEECH = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
 const LANG_NAME = { ta: 'Tamil', hi: 'Hindi' };
@@ -20,7 +22,7 @@ const post = (url, body) => fetch(url, { method: 'POST', headers: { 'content-typ
 
 // ---------- server state ----------
 
-let S = { config: {}, settings: {}, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [], live: [] };
+let S = { config: {}, settings: {}, reports: [], patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [], live: [] };
 const cfg = () => S.config ?? {};
 const patient = id => S.patients.find(p => p.id === id);
 
@@ -28,6 +30,8 @@ async function refresh() {
   try { S = await (await fetch('/api/state')).json(); } catch { return; }
   renderProviders();
   renderFollowups();
+  renderReports();
+  renderSettings();
 }
 setInterval(() => { if (!document.hidden) refresh(); }, 2000);
 
@@ -35,7 +39,7 @@ function renderProviders() {
   const c = cfg(), browserTamil = Boolean(voiceFor('ta'));
   const chips = [
     ['Wispr Flow', true],
-    [c.voice ? 'Sarvam voice' : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
+    [c.voice ? `${VOICE_NAME[c.voiceFirst] ?? 'Sarvam'} voice${c.voices?.sarvam && c.voices?.elevenlabs ? ' + backup' : ''}` : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
     [c.llm ? c.llm : 'AI key not set', Boolean(c.llm)],
     [c.phone ? `${c.provider} calls${c.sms ? ' + SMS' : ''}` : 'Calls simulated (phone key not set)', c.phone],
   ];
@@ -49,8 +53,7 @@ function renderProviders() {
 
 function show(view) {
   for (const b of document.querySelectorAll('.tabs [role=tab]')) b.setAttribute('aria-selected', String(b.dataset.view === view));
-  $('#view-prescribe').hidden = view !== 'prescribe';
-  $('#view-followups').hidden = view !== 'followups';
+  for (const v of ['prescribe', 'reports', 'followups', 'settings']) $(`#view-${v}`).hidden = view !== v;
   $('#sendBar').hidden = view !== 'prescribe' || $('#review').hidden;
   if (view === 'followups') refresh();
 }
@@ -280,7 +283,6 @@ async function understand() {
   if (!text) return;
   const seq = ++parseSeq;
   const rules = parsePrescription(text);
-  if (rules.pharmacy && rules.pharmacy !== $('#pharmacy').value) { $('#pharmacy').value = rules.pharmacy; post('/api/settings', { pharmacyPhone: rules.pharmacy }); }
   note('#parseNote', cfg().llm ? `Understanding with ${cfg().llm}…` : 'Understanding…');
   let plan = rules, source = 'offline rules';
   if (cfg().llm) {
@@ -453,13 +455,8 @@ function updateSend() {
   if (!draft) return;
   const pr = problems();
   $('#sendBtn').disabled = pr.length > 0;
-  note('#approveNote', pr.length ? `Still needed: ${pr.join('; ')}.` : 'Ready. Saving texts the pharmacy and schedules the calls.', pr.length ? 'warn' : 'ok');
+  note('#approveNote', pr.length ? `Still needed: ${pr.join('; ')}.` : 'Ready. Saving texts the family contact and schedules the calls.', pr.length ? 'warn' : 'ok');
 }
-
-$('#pharmacy').addEventListener('change', async e => {
-  const r = await post('/api/settings', { pharmacyPhone: e.target.value.trim() });
-  if (!r.ok) note('#approveNote', (await r.json()).error, 'warn');
-});
 
 $('#sendBtn').onclick = async () => {
   if (problems().length) return;
@@ -487,9 +484,9 @@ function showSent(b, j) {
   const smsOk = !['failed', 'not sent'].includes(j.sms.status);
   const items = [
     [true, 'Prescription saved', `${p.name}${p.age ? `, ${p.age}` : ''} · ${b.plan.medicines.length} tablet(s) · from your voice, no typing`],
-    [smsOk, smsOk ? `Tablet list texted to the pharmacy (+91 ${j.sms.to})` : 'Pharmacy text not sent', smsOk ? 'They can hand over the tablets without reading a handwritten slip' : (j.sms.to ? j.sms.error : 'No pharmacy number yet: add it in the pharmacy box next to Save & send')],
+    [smsOk, smsOk ? `Tablet list texted to the family contact (+91 ${j.sms.to})` : 'Family text not sent', smsOk ? 'They know the plan and hear from us if anything goes wrong' : (j.sms.to ? j.sms.error : 'No family mobile given: say the family contact and their number, or type it in')],
     [true, `Explain call to +91 ${p.phone} at ${clock(j.explainAt)}`, `In ${lang}, tablet by tablet, then "tell me how you'll take them"`],
-    [true, `Daily dose calls at ${j.doses.map(d => SLOT_TIME[d.slot]).join(', ')}`, 'Reply by voice or keypad · family and ASHA worker alerted after 2 missed doses'],
+    [true, `Daily dose calls at ${j.doses.map(d => SLOT_TIME[d.slot]).join(', ')}`, 'Reply by voice or keypad · the family hears about any missed tablet; you hear after 2 in a row'],
   ];
   $('#sentTitle').textContent = `Sent for ${p.name}`;
   $('#sentList').innerHTML = items.map(([ok, t, s], i) => `<li style="--i:${i}"><span class="tick${ok ? '' : ' warn'}" aria-hidden="true"></span><div><b>${esc(t)}</b><small>${esc(s)}</small></div></li>`).join('');
@@ -517,7 +514,7 @@ function stats(pid) {
   return { doses: d, taken, adherence: d.length ? Math.round((100 * taken) / d.length) : null, streak };
 }
 const DOSE_ICON = { taken: '✓', missed: '✕', unclear: '?' };
-const callName = j => (j.type === 'explain' ? 'Explain call' : j.type === 'answer' ? "Doctor's answer call" : `${SLOT_TIME[j.slot] ?? ''} dose call`) + (j.retry ? ' (call-back)' : '');
+const callName = j => (j.type === 'explain' ? 'Explain call' : j.type === 'answer' ? (j.answer?.report ? 'Report call' : "Doctor's answer call") : `${SLOT_TIME[j.slot] ?? ''} dose call`) + (j.retry ? ' (call-back)' : '');
 // Days of tablets left in a course, counted from Save & send.
 const daysLeft = (p, m) => (m.days ? m.days - Math.floor((Date.now() - (p.savedAt ?? Date.now())) / 86_400_000) : null);
 const leftNote = n => (n == null ? '' : n <= 0 ? ' · course over' : n <= 7 ? ` · <b class="refill">refill: ${n} day${n > 1 ? 's' : ''} left</b>` : ` · ${n} days left`);
@@ -527,7 +524,7 @@ function renderFollowups() {
   const kpi = (label, value, sub, alerting = false) => `<div class="kpi${alerting ? ' alerting' : ''}"><span class="kpi-label">${label}</span><span class="kpi-value">${value}</span><span class="kpi-sub">${sub}</span></div>`;
   $('#kpis').innerHTML = kpi('Doses confirmed', all.length ? `${Math.round((100 * taken) / all.length)}%` : '–', `${taken} of ${all.length} by voice or keypad`)
     + kpi('Patients', S.patients.length, `${S.patients.filter(p => p.teach === 'passed').length} understood their tablets`)
-    + kpi('Red alerts', S.alerts.length, S.alerts.length ? 'family and ASHA told' : 'none', S.alerts.length > 0)
+    + kpi('Red alerts', S.alerts.length, S.alerts.length ? 'family and doctor told' : 'none', S.alerts.length > 0)
     + kpi('Doubts for doctor', open, 'outside the prescription', open > 0);
 
   const live = S.live?.[0];
@@ -572,8 +569,8 @@ function renderFollowups() {
     ${t.answer ? `<small class="answer">Doctor: "${esc(t.answer.doctorText)}"${t.answer.lang !== 'en' ? ` · patient hears: ${esc(t.answer.text)}` : ''}</small>` : ''}</li>`).join('') || '<li class="empty">No doubts waiting</li>';
   $('#jobs').innerHTML = S.jobs.filter(j => ['pending', 'due', 'calling', 'failed'].includes(j.status)).slice(0, 8).map(j => `<li><b>${when(j.at)}</b> · ${callName(j)} · ${nameOf(j.pid)} <span class="tag ${j.status}">${esc(j.status)}</span>${j.error ? `<small> ${esc(j.error)}</small>` : ''}</li>`).join('') || '<li class="empty">Nothing scheduled</li>';
   const smsOk = st => !['failed', 'not sent', 'undelivered'].includes(st);
-  $('#messages').innerHTML = S.messages.slice(0, 8).map(m => `<li><span class="tag ${m.kind === 'asha' ? 'asha' : smsOk(m.status) ? 'sent' : 'failed'}">${m.kind === 'asha' ? 'ASHA list' : `SMS ${esc(m.status)}`}</span> to ${esc(m.to)}: ${esc(m.text.split('\n')[0])} <small>${clock(m.at)}${m.error ? ` · ${esc(m.error)}` : ''}</small></li>`).join('') || '<li class="empty">Nothing sent yet</li>';
-  if (!$('#pharmacy').value && S.settings?.pharmacyPhone) $('#pharmacy').value = S.settings.pharmacyPhone;
+  const WHO = { family: 'family', doctor: 'doctor', report: 'patient' };
+  $('#messages').innerHTML = S.messages.slice(0, 8).map(m => `<li><span class="tag ${m.status === 'listed' ? 'asha' : smsOk(m.status) ? 'sent' : 'failed'}">${m.status === 'listed' ? 'on your board' : `SMS ${esc(m.status)}`}</span> ${esc(WHO[m.kind] ?? m.kind)} ${esc(m.to)}: ${esc(m.text.split('\n')[0])} <small>${clock(m.at)}${m.error ? ` · ${esc(m.error)}` : ''}</small></li>`).join('') || '<li class="empty">Nothing sent yet</li>';
 }
 
 $('#view-followups').addEventListener('click', async e => {
@@ -870,6 +867,65 @@ $('#typedForm').onsubmit = e => {
   if (!t || !pendingReply) return;
   $('#typed').value = '';
   pendingReply({ type: 'speech', text: t, conf: null, via: 'typed' });
+};
+
+// ---------- reports ----------
+
+const renderReports = initReports({ $, esc, note, post, when, cfg, state: () => S, mic, ensureMic, transcribe, SR });
+
+// ---------- settings: the doctor, the voice and how calls run. Saved on change, no Save button. ----------
+
+const VOICE_NAME = { sarvam: 'Sarvam', elevenlabs: 'ElevenLabs' };
+const COMPARE_LINE = 'வணக்கம் அம்மா, காலையில Glycomet மாத்திரை சாப்பிட்டீங்களா?';
+async function saveSetting(body) {
+  const r = await post('/api/settings', body);
+  const j = await r.json();
+  note('#sNote', r.ok ? 'Saved.' : j.error, r.ok ? 'ok' : 'warn');
+  if (r.ok) { S.settings = j; refresh(); }
+}
+function renderSettings() {
+  const c = cfg(), st = S.settings ?? {};
+  for (const [sel, v] of [['#sDoctor', st.doctorName ?? ''], ['#sDoctorPhone', st.doctorPhone ?? '']]) if (document.activeElement !== $(sel)) $(sel).value = v;
+  for (const b of $('#sVoice').children) {
+    const on = Boolean(c.voices?.[b.dataset.voice]);
+    b.disabled = !on;
+    b.setAttribute('aria-checked', String(c.voiceFirst === b.dataset.voice));
+    b.querySelector('.status').textContent = on ? (c.voiceFirst === b.dataset.voice ? 'In use' : 'Ready as backup') : 'Key not set';
+    b.querySelector('.status').classList.toggle('off', !on);
+  }
+  for (const b of $('#sCallMode').children) b.setAttribute('aria-checked', String((st.callMode ?? 'turns') === b.dataset.mode));
+  const services = [
+    ['Speech to text', c.stt ? `${VOICE_NAME[c.voiceFirst]}${c.voices?.sarvam && c.voices?.elevenlabs ? ', the other as backup' : ''}` : 'the browser'],
+    ['AI', c.llm ?? 'offline rules'],
+    ['Phone calls', c.phone ? c.provider : 'simulated in the browser'],
+    ['SMS', c.sms ? 'Twilio' : 'listed here, not sent'],
+  ];
+  $('#sServices').innerHTML = services.map(([k, v]) => `<li><span>${esc(k)}</span><b>${esc(v)}</b></li>`).join('');
+  const eyebrow = document.querySelector('#view-prescribe .eyebrow');
+  if (st.doctorName) eyebrow.textContent = `Government OPD, Madurai · ${st.doctorName}`;
+}
+$('#sDoctor').addEventListener('change', e => saveSetting({ doctorName: e.target.value.trim() }));
+$('#sDoctorPhone').addEventListener('change', e => saveSetting({ doctorPhone: e.target.value.trim() }));
+$('#sVoice').onclick = e => { const b = e.target.closest('[data-voice]'); if (b && !b.disabled) saveSetting({ voice: b.dataset.voice }); };
+$('#sCallMode').onclick = e => { const b = e.target.closest('[data-mode]'); if (b) saveSetting({ callMode: b.dataset.mode }); };
+// The same Tamil line from each provider, one after the other, with how long each took to make.
+$('#sCompare').onclick = async () => {
+  const b = $('#sCompare'), out = [];
+  b.disabled = true;
+  for (const provider of ['sarvam', 'elevenlabs'].filter(p => cfg().voices?.[p])) {
+    note('#sCompareNote', `${VOICE_NAME[provider]}…`);
+    const t0 = performance.now();
+    try {
+      const r = await post('/api/tts', { text: COMPARE_LINE, lang: 'ta', provider });
+      if (!r.ok) throw new Error(r.status === 502 ? 'failed (out of credit?)' : `error ${r.status}`);
+      const { id } = await r.json();
+      out.push(`${VOICE_NAME[provider]} ${Math.round(performance.now() - t0)} ms`);
+      note('#sCompareNote', `Playing ${VOICE_NAME[provider]}…`);
+      await new Promise(res => { const a = new Audio(`/tts/${id}.mp3`); a.onended = a.onerror = res; a.play().catch(res); });
+    } catch (err) { out.push(`${VOICE_NAME[provider]} ${err.message}`); }
+  }
+  note('#sCompareNote', out.length ? `${out.join(' · ')} (time to make the line; cached lines play at once)` : 'No voice key set.', 'ok');
+  b.disabled = false;
 };
 
 voices = window.speechSynthesis?.getVoices() ?? [];
