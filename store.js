@@ -1,5 +1,6 @@
 // Server-side state in one JSON file: patients and their plans, scheduled calls, call results,
 // doses, alerts, doubts and messages. The scheduler places calls even when no browser is open.
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -146,6 +147,27 @@ export async function savePrescription(p) {
   return { replaced: Boolean(existing), sms: { to: record.family?.phone ?? '', ...sms }, explainAt: at, doses: slots.map(slot => ({ slot, at: nextSlot(slot) })) };
 }
 
+// A report the doctor approved. Its id is long and random because it is also the share link (/r/<id>):
+// whoever has the link can read the report, so the id must not be guessable.
+export async function saveReport(r, base) {
+  const p = patient(r.patient.phone);
+  const rec = { ...r, id: randomBytes(12).toString('base64url'), pid: p?.id ?? null, at: Date.now() };
+  db.reports = [rec, ...(db.reports ?? [])].slice(0, 200);
+  const link = `${base}/r/${rec.id}`, who = rec.patient.name || p?.name || 'you';
+  const sent = [];
+  if (rec.patient.phone) sent.push({ to: rec.patient.phone, ...await message(p?.id ?? null, 'report', rec.patient.phone, `${rec.title} for ${who} from ${rec.doctor} is ready: ${link}`) });
+  if (p?.family?.phone && p.family.phone !== rec.patient.phone) sent.push({ to: p.family.phone, ...await toFamily(p, `${rec.title} for ${p.name} from ${rec.doctor} is ready: ${link}`) });
+  save();
+  return { id: rec.id, link, pid: rec.pid, sms: sent };
+}
+
+// The doctor approved the spoken summary: a call reads it to the patient, then takes any doubts.
+export function callReport(rec, said) {
+  rec.call = { ...said, at: Date.now() };
+  schedule(rec.pid, 'answer', Date.now() + ANSWER_DELAY_MS, null, false, { report: rec.id, answer: { text: said.text, en: said.en, lang: said.lang, report: true } });
+  save();
+}
+
 const streak = pid => { let n = 0; const d = db.doses.filter(x => x.pid === pid); for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) n++; return n; };
 
 // A finished call (real or simulated): keep the transcript and apply what the call decided.
@@ -178,6 +200,8 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   if (type === 'answer' && jobId) {
     const tid = db.jobs.find(j => j.id === jobId)?.ticket, t = tid && db.tickets.find(x => x.id === tid);
     if (t) t.status = /not answered/.test(outcome) ? 'answered' : 'told';
+    const job = db.jobs.find(j => j.id === jobId), r = job?.report && db.reports.find(x => x.id === job.report);
+    if (r?.call) r.call.outcome = outcome;
   }
   // A dose call that is not a retry comes back tomorrow at the same time.
   if (type === 'dose' && !retry && jobId) schedule(pid, 'dose', nextSlot(slot, at + 60_000), slot);

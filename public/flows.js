@@ -18,7 +18,9 @@ const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p,
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
-  if (s.type === 'answer') return { end: "not answered twice: family told the doctor's answer", effects: [{ kind: 'family', text: `${s.p.name} did not answer ${s.p.doctor}'s call-back. The doctor's answer: ${s.answer?.en ?? ''}`.slice(0, 200) }] };
+  if (s.type === 'answer') return s.answer?.report
+    ? { end: 'not answered twice: family told the report summary', effects: [{ kind: 'family', text: `${s.p.name} did not answer ${s.p.doctor}'s call about their report. Summary: ${s.answer.en ?? ''}`.slice(0, 200) }] }
+    : { end: "not answered twice: family told the doctor's answer", effects: [{ kind: 'family', text: `${s.p.name} did not answer ${s.p.doctor}'s call-back. The doctor's answer: ${s.answer?.en ?? ''}`.slice(0, 200) }] };
   return s.type === 'dose'
     ? { end: 'missed: no answer twice', effects: [{ kind: 'dose', status: 'missed' }] }
     : { end: 'not answered twice: family asked to help', effects: [{ kind: 'teach', status: 'no answer' }, { kind: 'family', text: `We could not reach ${s.p.name} to explain the new tablets from ${s.p.doctor}. Please help them with it, or ask them to call the clinic.` }] };
@@ -148,7 +150,7 @@ export function step(s, input) {
     if (s.type === 'explain' && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
     if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
     if (s.type === 'answer') { // the doctor's answer to an earlier doubt, then "any other doubt?"
-      add('greet'); add('doctorSays');
+      add('greet'); add(s.answer.report ? 'reportSays' : 'doctorSays');
       out.say.push({ text: s.answer.text, en: s.answer.lang === 'en' ? undefined : s.answer.en, lang: s.answer.lang }); s.history.push({ who: 'agent', text: s.answer.text });
       add('anyDoubt');
       return listen('qa', 'qa', { label: 'question' });
@@ -236,7 +238,7 @@ export async function drive(s, input, converse) {
 export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
-    : s.type === 'answer' ? ['greet', 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
+    : s.type === 'answer' ? ['greet', s.answer?.report ? 'reportSays' : 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly'];
   const lines = keys.map(k => lineFor(s, k));
   if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });

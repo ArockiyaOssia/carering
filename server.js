@@ -4,11 +4,12 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
+import { parsePlan, answerDoubt, converse, llmName, translateForPatient, draftReport, cleanReport, REPORT_TYPES } from './llm.js';
 import { speak, stt, prewarm, voiceReady, voiceProviders, setVoiceChoice, voiceChoice, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
-import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, saveReport, callReport } from './store.js';
 import { SLOTS } from './public/core.js';
+import { checkTerms } from './public/medterms.js';
 
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
 setVoiceChoice(db.settings.voice);
@@ -75,14 +76,14 @@ function checkPrescription(b) {
 }
 
 // Place a real call for a scheduled job or a "call now". Returns an error message or null.
-const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call" };
+const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call", report: 'Report call' };
 async function callNow(pid, type, slot, retry, jobId, answer = null) {
   const p = patient(pid);
   if (!p) return 'unknown patient';
   if (!phoneReady()) return 'Phone keys not set (Plivo or Twilio): use the browser simulation';
   const base = publicBase();
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
-  const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
+  const title = `${CALL_TITLE[answer?.report ? 'report' : type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
     await placeCall(base, { p, type, slot, retry, answer }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
     return null;
@@ -118,13 +119,13 @@ function overBudget(req, now = Date.now()) {
 
 async function route(req, res, url) {
   const { pathname } = url;
-  if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
+  if (req.method === 'POST' && (PAID.has(pathname) || pathname.startsWith('/api/reports')) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
   const config = () => ({ voice: voiceReady(), stt: voiceReady(), voices: voiceProviders(), voiceFirst: voiceChoice(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
-    return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
+    return send(res, 200, { config: config(), settings: db.settings, reports: (db.reports ?? []).slice(0, 50).map(r => ({ id: r.id, title: r.title, type: r.type, patient: r.patient.name, department: r.department, doctor: r.doctor, at: r.at, call: r.call ? true : undefined })), patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
   }
   if (req.method === 'POST' && pathname === '/api/prescriptions') return send(res, 200, await savePrescription(checkPrescription(await readJson(req))));
   if (req.method === 'POST' && pathname === '/api/settings') {
@@ -175,6 +176,57 @@ async function route(req, res, url) {
     }
     return send(res, 200, { said });
   }
+  // ----- medical reports: the doctor dictates, checks the draft, approves; the patient gets a link and a call -----
+  if (req.method === 'POST' && pathname === '/api/reports/draft') {
+    const b = await readJson(req);
+    const text = String(b.text ?? '').trim().slice(0, 12_000);
+    if (!text) return send(res, 400, { error: 'Nothing dictated yet' });
+    const type = b.type in REPORT_TYPES ? b.type : 'auto';
+    const { text: fixed, suggestions } = checkTerms(text); // spine levels written properly; close matches as hints
+    const sure = suggestions.filter(x => x.sure).map(x => ({ heard: x.heard, corrected: x.suggestion, why: 'spine level' }));
+    let report;
+    try { report = await draftReport({ text: fixed, type, suggestions: suggestions.filter(x => !x.sure) }); } catch (e) {
+      console.warn(`report draft: AI unavailable, offline layout (${e.message})`);
+      const [findings, impression = ''] = fixed.split(/\bimpression\s*[:\-]?\s*/i);
+      report = { ...cleanReport({ type, sections: [{ heading: 'Findings', body: findings.trim() }], impression: impression.trim() }, type), source: 'offline rules' };
+    }
+    report.corrections = [...sure, ...report.corrections];
+    return send(res, 200, { report, suggestions: suggestions.filter(x => !x.sure), dictation: text });
+  }
+  if (req.method === 'POST' && pathname === '/api/reports') {
+    const b = await readJson(req);
+    const r = cleanReport({ ...b, patient_name: b.patient?.name, age: Number(b.patient?.age), sex: b.patient?.sex, patient_summary: b.patientSummary }, b.type);
+    if (!r.sections.length && !r.results.length && !r.impression) return send(res, 400, { error: 'The report is empty' });
+    const phone = String(b.patient?.phone ?? '');
+    if (phone && !MOBILE.test(phone)) return send(res, 400, { error: "The patient's number must be a 10-digit mobile" });
+    const rec = { ...r, patient: { ...r.patient, phone }, doctor: String(b.doctor ?? '').trim().slice(0, 60) || 'The doctor', department: String(b.department ?? '').trim().slice(0, 40), dictation: String(b.dictation ?? '').slice(0, 12_000), source: String(b.source ?? '').slice(0, 60) };
+    return send(res, 200, await saveReport(rec, publicBase() || `http://${host}`));
+  }
+  const rep = pathname.match(/^\/api\/reports\/([\w-]{16})(\/call)?$/);
+  if (rep) {
+    const rec = db.reports.find(x => x.id === rep[1]);
+    if (!rec) return send(res, 404, { error: 'No such report' });
+    // Anyone with the link reads this: the report, not the patient's number or the raw dictation.
+    if (req.method === 'GET' && !rep[2]) return send(res, 200, { ...rec, patient: { name: rec.patient.name, age: rec.patient.age, sex: rec.patient.sex }, dictation: undefined, linked: Boolean(rec.pid) });
+    if (req.method !== 'POST' || !rep[2]) return send(res, 405, { error: 'method' });
+    // Phone the patient the plain-language summary: step 1 shows the doctor the translation, step 2 (approved) calls.
+    const p = rec.pid && patient(rec.pid), b = await readJson(req);
+    if (!p) return send(res, 400, { error: 'Calls go only to patients already in CareRing (same mobile number)' });
+    const summary = String(b.summary ?? rec.patientSummary).trim().slice(0, 600);
+    if (!summary) return send(res, 400, { error: 'Write the summary for the patient first' });
+    if (b.approved) {
+      const spoken = String(b.said?.text ?? '').trim().slice(0, 600);
+      rec.patientSummary = summary;
+      callReport(rec, spoken && ['ta', 'hi'].includes(b.said.lang) ? { text: spoken, en: String(b.said.en ?? '').slice(0, 600) || summary, lang: b.said.lang } : { text: summary, en: summary, lang: 'en' });
+      return send(res, 200, { ok: true });
+    }
+    try { return send(res, 200, { said: await translateForPatient({ patient: p, text: summary }) }); } catch (e) {
+      console.warn(`report summary translation unavailable, the call speaks English (${e.message})`);
+      return send(res, 200, { said: { text: summary, en: summary, lang: 'en', source: 'doctor (not translated)' } });
+    }
+  }
+  if (req.method === 'GET' && /^\/r\/[\w-]{16}$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'report.html')), TYPES['.html']);
+
   if (req.method === 'POST' && pathname === '/api/reset') {
     // On the shared hosted demo (Render sets RENDER), Reset clears only the patients this browser added.
     const { pids } = await readJson(req);
