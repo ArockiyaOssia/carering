@@ -4,7 +4,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { startCall, drive, allLines, noAnswer } from './public/flows.js';
 import { converse } from './llm.js';
 import { classify } from './public/core.js';
-import { tts, prewarm, stt } from './voice.js';
+import { tts, prewarm, stt, voiceReady } from './voice.js';
 
 const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
 const HINTS = { // words patients say, to bias the phone line's speech recognition
@@ -17,7 +17,7 @@ const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWI
 const plivo = () => ({ id: process.env.PLIVO_AUTH_ID, token: process.env.PLIVO_AUTH_TOKEN, from: String(process.env.PLIVO_FROM ?? '').replace(/\D/g, '') });
 // Plivo wins when both are set: it has Indian numbers and costs a fraction of Twilio's India rate.
 export const phoneProvider = () => { const p = plivo(), e = env(); return p.id && p.token && p.from ? 'Plivo' : e.sid && e.token && e.from ? 'Twilio' : null; };
-export const phoneReady = () => Boolean(phoneProvider() && process.env.SARVAM_API_KEY);
+export const phoneReady = () => Boolean(phoneProvider() && voiceReady());
 const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 

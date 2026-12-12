@@ -5,12 +5,13 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
-import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
+import { speak, stt, prewarm, voiceReady, voiceProviders, setVoiceChoice, voiceChoice, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
 import { SLOTS } from './public/core.js';
 
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
+setVoiceChoice(db.settings.voice);
 // Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => flush().finally(() => process.exit(0)));
 
@@ -120,7 +121,7 @@ async function route(req, res, url) {
   if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
-  const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  const config = () => ({ voice: voiceReady(), stt: voiceReady(), voices: voiceProviders(), voiceFirst: voiceChoice(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
     return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
@@ -132,6 +133,7 @@ async function route(req, res, url) {
       if (b.doctorPhone && !MOBILE.test(String(b.doctorPhone))) return send(res, 400, { error: "The doctor's number must be a 10-digit mobile" });
       db.settings.doctorPhone = String(b.doctorPhone ?? '');
     }
+    if (['sarvam', 'elevenlabs'].includes(b.voice)) { db.settings.voice = b.voice; setVoiceChoice(b.voice); }
     save();
     return send(res, 200, db.settings);
   }
@@ -191,15 +193,15 @@ async function route(req, res, url) {
   }
 
   if (req.method === 'POST' && pathname === '/api/tts') {
-    const { text, lang } = await readJson(req);
-    if (!voiceReady() || typeof text !== 'string' || !text || text.length > 800 || !LANGS.includes(lang)) return send(res, 400, { error: 'bad tts request' });
-    try { return send(res, 200, { id: await tts(text, lang) }); } catch (e) { console.warn(e.message); return send(res, 502, { error: 'tts_failed' }); }
+    const { text, lang, provider } = await readJson(req); // provider: only for the compare button, no fallback then
+    if (!voiceReady() || typeof text !== 'string' || !text || text.length > 800 || !LANGS.includes(lang) || (provider && !voiceProviders()[provider])) return send(res, 400, { error: 'bad tts request' });
+    try { return send(res, 200, await speak(text, lang, provider)); } catch (e) { console.warn(e.message); return send(res, 502, { error: 'tts_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/stt') {
-    const lang = url.searchParams.get('lang');
-    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
+    const lang = url.searchParams.get('lang'), only = url.searchParams.get('provider') || undefined;
+    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang) || (only && !voiceProviders()[only])) return send(res, 400, { error: 'speech-to-text key not set' });
     const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
-    try { return send(res, 200, await stt(audio, lang)); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
+    try { return send(res, 200, await stt(audio, lang, 'audio/wav', { only })); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/prewarm') {
     const { texts, lang } = await readJson(req);
@@ -240,5 +242,5 @@ http.createServer(async (req, res) => {
   }
 }).listen(PORT, () => {
   console.log(`CareRing on http://localhost:${PORT}`);
-  console.log(`  voice: ${voiceReady() ? 'Sarvam Bulbul' : 'browser'} | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? phoneProvider() : 'off'}`);
+  console.log(`  voice: ${Object.entries(voiceProviders()).filter(([, on]) => on).map(([p]) => p).join(' + ') || 'browser'} (${voiceChoice()} first) | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? phoneProvider() : 'off'}`);
 });
