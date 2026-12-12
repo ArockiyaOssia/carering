@@ -101,5 +101,27 @@ if (process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY) {
   });
 }
 
+// Phone line: the webhook route is up and refuses calls it did not place. Nothing is dialled.
+await check('phone webhook', async () => {
+  const r = await fetch(`${base}/plivo/voice?id=smoke`, { method: 'POST', body: 'CallUUID=x', signal: AbortSignal.timeout(15_000) });
+  expect(r.status === 404, `expected 404 for an unknown call, got ${r.status}`);
+  return config.phone ? `real calls on (${config.provider})` : 'real calls off on this server';
+});
+// Plivo account, read-only, from a machine whose .env has the keys: credit left and the caller ID can make calls.
+if (process.env.PLIVO_AUTH_ID && process.env.PLIVO_AUTH_TOKEN && process.env.PLIVO_FROM) {
+  await check('Plivo account', async () => {
+    const id = process.env.PLIVO_AUTH_ID, from = process.env.PLIVO_FROM.replace(/\D/g, '');
+    const get = async path => {
+      const r = await fetch(`https://api.plivo.com/v1/Account/${id}/${path}`, { headers: { authorization: `Basic ${Buffer.from(`${id}:${process.env.PLIVO_AUTH_TOKEN}`).toString('base64')}` }, signal: AbortSignal.timeout(15_000) });
+      expect(r.ok, `${path || 'account'} HTTP ${r.status}`);
+      return r.json();
+    };
+    const [acct, num] = await Promise.all([get(''), get(`Number/${from}/`)]);
+    expect(Number(acct.cash_credits) >= 1, `only $${acct.cash_credits} credit left`);
+    expect(num.voice_enabled, 'the caller ID number cannot make voice calls');
+    return `$${Number(acct.cash_credits).toFixed(2)} credit, caller ID ${num.region ?? num.country}, compliance ${num.compliance_status ?? 'n/a'}, renews ${num.renewal_date ?? '?'}`;
+  });
+}
+
 console.log(failures ? `${failures} check(s) failed` : 'all smoke checks passed');
 process.exit(failures ? 1 : 0);

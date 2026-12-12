@@ -71,7 +71,7 @@ function finish(session, outcome) {
   if (session.end) return;
   session.end = outcome;
   session.onDone?.(session);
-  setTimeout(() => sessions.delete(session.id), 10 * 60_000);
+  setTimeout(() => sessions.delete(session.id), 10 * 60_000).unref();
 }
 
 export const liveCalls = () => [...sessions.values()].filter(x => !x.end).map(x => ({ pid: x.s.p.id, type: x.s.type, slot: x.s.slot, status: x.status, lines: x.lines }));
