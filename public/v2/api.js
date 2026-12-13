@@ -1,6 +1,6 @@
 // One door to the server. Routes and shapes: docs/api-contract.md.
-// ?api=mock (the default) answers from sample data in mock.js; ?api=live uses the real server through live.js.
-// The choice is remembered in this browser.
+// The real server (live.js) by default; ?api=mock answers from sample data in mock.js for demos and tests,
+// ?api=live switches back. The choice is remembered in this browser.
 import { handle as mock } from './mock.js';
 import { handle as live, can as liveCan, GAPS } from './live.js';
 
@@ -8,8 +8,9 @@ const KEY = 'carering.v2.api';
 const asked = new URLSearchParams(location.search).get('api');
 const read = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
 if (asked === 'live' || asked === 'mock') { try { localStorage.setItem(KEY, asked); } catch { /* private window: this visit only */ } }
-const familyLink = /^\/family\/[\w-]{20,40}\/?$/.test(location.pathname); // a guardian's link is always the real server
-let mode = familyLink ? 'live' : asked === 'live' || asked === 'mock' ? asked : read() || 'mock';
+// A guardian's family link and a patient's report link always read the real server.
+const sharedLink = /^\/(?:family\/[\w-]{20,40}|r\/[\w-]{16})\/?$/.test(location.pathname);
+let mode = sharedLink ? 'live' : asked === 'live' || asked === 'mock' ? asked : read() || 'live';
 
 export const apiMode = () => mode;
 export const demoMode = () => mode === 'mock' || new URLSearchParams(location.search).has('demo');

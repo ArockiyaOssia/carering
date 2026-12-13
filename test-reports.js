@@ -70,7 +70,7 @@ assert.equal(pub.title, 'Medical report', 'no kind given and the AI down: a plai
 assert.deepEqual(pub.patient, { name: 'Saroja', age: 62, sex: 'F' });
 assert.equal(pub.dictation, undefined);
 assert.equal(pub.department, 'Radiology');
-assert.match((await api(`/r/${saved.id}`))[1], /<title>Medical report/);
+assert.match((await api(`/r/${saved.id}`))[1], /\/v2\/main\.js/); // the shared link opens the v2 app, which shows the report
 assert.equal((await api('/api/reports/AAAAAAAAAAAAAAAA'))[0], 404);
 assert.equal((await api(`/api/reports/${saved.id}/call`, {}))[0], 400, 'calls only for patients in CareRing');
 const [, state] = await api('/api/state');

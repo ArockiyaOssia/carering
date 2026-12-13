@@ -35,6 +35,7 @@ const DOC_NAV = [
 ];
 
 const familyLink = location.pathname.match(/^\/family\/([\w-]{20,40})\/?$/)?.[1];
+const reportLink = location.pathname.match(/^\/r\/([\w-]{16})\/?$/)?.[1]; // a patient's report from their SMS: no sign-in
 if (familyLink) signIn({ role: 'patient', key: familyLink, name: '' }); // the link is the sign-in
 
 const sizeKey = role => `carering.v2.size.${role}`;
@@ -98,6 +99,12 @@ async function loadBell() {
 }
 
 async function route() {
+  if (reportLink) { // the shared report needs no sign-in and shows nothing else
+    shell('/', null);
+    const view = $('#view');
+    try { await (await import('./views/sharedreport.js')).render(view, [reportLink]); } catch (e) { fail(e); }
+    return;
+  }
   let path = (location.hash.replace(/^#/, '') || '/').split('?')[0];
   const who = session();
   let table;

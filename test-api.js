@@ -168,8 +168,10 @@ const child = spawn(process.execPath, ['server.js'], { env: { ...process.env, PO
 try {
   const b2 = `http://localhost:${port2}`;
   for (let i = 0; i < 80; i++) { try { await fetch(`${b2}/api/config`); break; } catch { await new Promise(r => setTimeout(r, 50)); } }
-  const page = await (await fetch(`${b2}/v2/?api=live`)).text();
-  assert.match(page, /name="next" value="\/v2\/\?api=live"/);
+  // /v2/ is the public app (landing page and its own sign-in); a locked page still gets the server's PIN form.
+  assert.match(await (await fetch(`${b2}/v2/?api=live`)).text(), /\/v2\/main\.js/);
+  const page = await (await fetch(`${b2}/locked/page?api=live`)).text();
+  assert.match(page, /name="next" value="\/locked\/page\?api=live"/);
   const login = next => fetch(`${b2}/api/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ pin: '4321', next }) });
   assert.equal((await login('/v2/?api=live')).headers.get('location'), '/v2/?api=live');
   assert.equal((await login('//evil.example/x')).headers.get('location'), '/');
