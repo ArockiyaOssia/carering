@@ -78,7 +78,9 @@ export function step(s, input) {
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
   // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
-  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && signals(input.text).voicemail && s.history.filter(h => h.who === 'patient').length <= 5) {
+  // A voicemail message often arrives in pieces: a lone "... is not available." in the first turns is one of them.
+  const vmPiece = t => t.split(/\s+/).length <= 5 && /\bnot available\b|switched off|not reachable/i.test(t);
+  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && (signals(input.text).voicemail || (vmPiece(input.text) && s.history.filter(h => h.who === 'patient').length <= 2)) && s.history.filter(h => h.who === 'patient').length <= 5) {
     out.effects.push({ kind: 'retry', minutes: 30 });
     s.phase = 'done'; out.end = 'not answered (voicemail): calling back'; return out;
   }

@@ -396,6 +396,9 @@ assert.ok(!store.summaryDue());
   const ot = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(ot, { type: 'start' });
   q = step(ot, { type: 'llm', intent: 'not_taken', reply: 'The pink Atorva is still pending. Please take it now.' });
   assert.ok(!q.say.some(l => /Atorva/.test(l.text)) && q.say.some(l => /Glycomet|Telma/.test(l.text)), q.say.map(l => l.text).join(' / '));
+  // The 15:56 call: the voicemail's first piece, "is not available.", is voicemail; a tablet "not available" later is not.
+  { const v = startCall({ type: 'dose', p: { ...jeeva, lang: 'en' }, slot: 'morning' }); step(v, { type: 'start' }); assert.ok(/voicemail/.test(step(v, sp('is not available.')).end ?? '')); }
+  { const v = startCall({ type: 'dose', p: { ...jeeva, lang: 'en' }, slot: 'morning' }); step(v, { type: 'start' }); step(v, sp('no')); step(v, sp('wait')); assert.ok(!/voicemail/.test(step(v, sp('the yellow tablet is not available at home, it finished last week')).end ?? '')); }
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
