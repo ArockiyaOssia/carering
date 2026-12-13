@@ -131,6 +131,8 @@ export class StreamCall {
     this.rt?.close();
     this.rt = null;
     this.keepEnd(); // they hung up after hearing the goodbye: it stands
+    // Hung up at "anything else?": what the call decided stands too (the dose, the call-back).
+    if (this.s.pending) { this.session.effects.push(...this.s.pending.effects); this.ending ??= this.s.pending.outcome; this.s.pending = null; }
     this.ev('close', { outcome: this.ending ?? outcome });
     this.rec?.save(this.session.lines).catch(e => console.warn(`call recording: ${e.message}`));
     this.finishCall(this.ending ?? outcome);

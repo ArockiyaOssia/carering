@@ -82,6 +82,8 @@ assert.equal(voice.voiceName(), 'ElevenLabs Flash');
   assert.equal(keys.classify({ status: 200, text: 'No credits available.' }), 'out_of_credit');
   assert.equal(keys.classify({ status: 429 }), 'rate_limited');
   assert.equal(keys.classify({ status: 500, text: 'internal' }), null);
+  assert.equal(keys.classify({ status: 402, text: '{"detail":{"status":"paid_plan_required"}}' }), null, 'a voice not on the plan is not the key');
+  assert.equal(keys.classify({ status: 400, text: 'insufficient text length' }), null);
 }
 console.log('voice checks passed');
 
@@ -292,6 +294,17 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   assert.ok(c.session.effects.some(e => e.kind === 'retry'));
   await sleep(200);
   assert.equal(hung, 1);
+}
+// She hangs up at "anything else?": the dose she confirmed is still saved.
+{
+  const c = rtCall('dose', { slot: 'morning', lineMs: 200 });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'listening');
+  c.rt.on.onFinal('எடுத்துட்டேன்');
+  await until(() => c.call.s.phase === 'closing');
+  c.call.onMessage(JSON.stringify({ event: 'stop' }));
+  assert.equal(c.done(), 'taken');
+  assert.ok(c.session.effects.some(e => e.kind === 'dose' && e.status === 'taken'));
 }
 // The STT socket dies mid-call (a key ran out): it reconnects on the next key and what she said meanwhile is sent.
 {

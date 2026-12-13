@@ -79,6 +79,8 @@ async function twiml(session, out) {
 // The call is over (once): hand the transcript and decisions to the caller.
 function finish(session, outcome) {
   if (session.end) return;
+  // Hung up at "anything else?" (the XML path): what the call decided stands.
+  if (session.s?.pending) { session.effects.push(...session.s.pending.effects); outcome = session.s.pending.outcome; session.s.pending = null; }
   session.end = outcome;
   session.onDone?.(session);
   setTimeout(() => sessions.delete(session.id), 10 * 60_000);

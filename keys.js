@@ -6,12 +6,15 @@
 // Anything else (500s, timeouts, bad requests) is not the key's fault: the key stays in.
 // When every key of a provider is out, the one that comes back first is tried (better than nothing).
 const OUT_MS = { revoked: 6 * 3600_000, out_of_credit: 3600_000, rate_limited: 20_000 };
-const CREDIT = /credit|quota|insufficient|balance|billing|payment|limit reached|exceeded your|top[ -]?up|recharge|plan/i;
+const CREDIT = /credit|quota|insufficient[ _-]?(credit|quota|balance|funds)|(account|low|your) balance|billing|payment|exceeded your|top[ -]?up|recharge/i;
+// The key is fine, the voice or model is not open to this plan: every key would fail the same way, so no key is taken out.
+const RESOURCE = /plan_required|voice_not_found|model_not_found|\b(voice|model)\b.*\b(not found|not available|does not exist|requires)/i;
 const RATE = /\brate[ _-]?limit|too many requests|concurrency/i;
 const AUTH = /invalid[ _-]?(api[ _-]?)?key|unauthori[sz]ed|forbidden|authentication|not allowed|invalid_subscription_key|auth_error/i;
 
 export function classify({ status = 0, text = '' } = {}) {
   const t = String(text ?? '');
+  if (RESOURCE.test(t)) return null;
   if (status === 429 || RATE.test(t)) return 'rate_limited';
   if (status === 402 || CREDIT.test(t)) return 'out_of_credit';
   if (status === 401 || status === 403 || AUTH.test(t)) return 'revoked';
