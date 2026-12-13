@@ -122,8 +122,6 @@ export async function placeCall(base, { p, type, slot, retry, answer, live = fal
     // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
     const lines = allLines(s);
     for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3');
-    // The patient may switch language on the call: the other languages' lines get ready meanwhile, without holding up the dial.
-    for (const lang of ['ta', 'hi', 'en'].filter(l => l !== s.p.lang)) prewarm(allLines({ ...s, p: { ...s.p, lang } }).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3').catch(() => {});
     if (via === 'plivo') {
       const { id: authId, token, from } = plivo();
       // Plivo calls hangup_url at the end of every call, answered or not.
