@@ -77,8 +77,11 @@ const saroja = { name: 'Saroja', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', p
 const sp = (text, conf = null) => ({ type: 'speech', text, conf });
 // A call now ends only after "anything else?": run() lets that pass with a silence, so the tests see the final
 // decision; the closing check itself is tested on its own below.
-const settle = (s, o) => { if (s.phase !== 'closing') return o; const n = step(s, { type: 'silence' }); return { ...n, say: [...o.say, ...n.say] }; };
-const run = (s, inputs) => { let o = inputs.reduce((_, i) => step(s, i), step(s, { type: 'start' })); if (s.phase === 'closing') { const said = o.say; o = step(s, { type: 'silence' }); o = { ...o, say: [...said, ...o.say] }; } return o; };
+// A first "taken" is confirmed once ("Just to confirm, you took both...?"): the helpers say yes to it.
+const YES = { en: 'yes', hi: 'हाँ', ta: 'ஆமா' };
+const confirmYes = (s, o) => { if (s.phase !== 'confirm') return o; const c = step(s, { type: 'speech', text: YES[s.p.lang] ?? 'ஆமா', conf: 0.9 }); return { ...c, say: [...o.say, ...c.say], effects: [...o.effects, ...c.effects] }; };
+const settle = (s, o) => { o = confirmYes(s, o); if (s.phase !== 'closing') return o; const n = step(s, { type: 'silence' }); return { ...n, say: [...o.say, ...n.say], effects: [...o.effects, ...n.effects] }; };
+const run = (s, inputs) => { let o = inputs.reduce((_, i) => step(s, i), step(s, { type: 'start' })); o = confirmYes(s, o); if (s.phase === 'closing') { const said = o.say; o = step(s, { type: 'silence' }); o = { ...o, say: [...said, ...o.say] }; } return o; };
 const dose = (extra = {}) => startCall({ type: 'dose', p: saroja, slot: 'morning', ...extra });
 
 let call = dose();
@@ -389,6 +392,10 @@ assert.ok(!store.summaryDue());
   assert.ok(/Glycomet.*Telma/.test(q.say[0].text) && q.say[0].lang === 'en');
   q = step(en, { type: 'llm', intent: 'answered', reply: 'சார், white round ஒண்ணும் இருக்கு சார்.', reply_english: 'The white round one.' });
   assert.ok(q.say.every(l => !/[\u0B80-\u0BFF]/.test(l.text)), 'no Tamil in an English call');
+  // The 15:28 call: the model named the night tablet (Atorva) on a morning call; it is never said.
+  const ot = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(ot, { type: 'start' });
+  q = step(ot, { type: 'llm', intent: 'not_taken', reply: 'The pink Atorva is still pending. Please take it now.' });
+  assert.ok(!q.say.some(l => /Atorva/.test(l.text)) && q.say.some(l => /Glycomet|Telma/.test(l.text)), q.say.map(l => l.text).join(' / '));
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
@@ -423,7 +430,7 @@ assert.ok(!store.summaryDue());
   assert.ok(o.llm, 'naming tablets goes to the LLM: it may be some, not all');
   o = step(s, { type: 'llm', intent: 'not_taken', reply: 'மஞ்சள் கலர் Telma இப்போ போடுங்க அம்மா.', took: ['Glycomet'], missing: ['Telma'] });
   assert.equal(s.phase, 'help');
-  assert.equal(o.listen.timeout, 45, 'waits on the line while she takes it');
+  assert.equal(o.listen.timeout, 10, 'waits on the line while she takes it (checks in every 10 s)');
   assert.ok(!o.end);
   o = step(s, { type: 'speech', text: 'போட்டுட்டேன்', conf: 0.9 });
   assert.equal(s.phase, 'closing', 'asks "anything else?" before hanging up');

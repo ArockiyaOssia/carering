@@ -127,17 +127,19 @@ const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (!
 
 // A dose call: the agent asks, the patient says "eduthutten", the dose is taken and the call hangs up.
 {
-  const c = fakeCall('dose', { slot: 'morning', heard: ['எடுத்துட்டேன்'] });
+  const c = fakeCall('dose', { slot: 'morning', heard: ['எடுத்துட்டேன்', 'ஆமா'] });
   c.call.onMessage(JSON.stringify({ event: 'start', start: { streamId: 'st1', callId: 'cu1' } }));
   await until(() => c.call.state === 'listening');
   assert.ok(c.audioMs() >= 200, 'the question was played in 20 ms frames');
   assert.ok(c.sent.every(m => m.event === 'playAudio' && m.media.sampleRate === 16000));
   await c.speak(400);
+  await until(() => c.call.s.phase === 'confirm' && c.call.state === 'listening'); // "just to confirm, you took both?"
+  await c.speak(400);
   await until(() => c.done());
   assert.equal(c.done(), 'taken');
   assert.ok(c.hungUp());
   assert.deepEqual(c.session.effects.map(e => ({ kind: e.kind, status: e.status })), [{ kind: 'dose', status: 'taken' }]);
-  assert.equal(c.call.stats.turns.length, 1, 'reply latency measured');
+  assert.ok(c.call.stats.turns.length >= 1, 'reply latency measured');
   console.log(`  dose call: reply audio ${c.call.stats.turns[0]} ms after the patient stopped (stub voice)`);
 }
 
@@ -275,6 +277,8 @@ function rtCall(type, { slot = null, lineMs = 1500, llm = async () => ({ intent:
   assert.ok(c.audioMs() >= 180, 'streamed TTS chunks were played');
   await c.voice(300);
   c.rt.on.onFinal('எடுத்துட்டேன்');
+  await until(() => c.call.s.phase === 'confirm' && c.call.state === 'listening'); // "just to confirm?"
+  await c.voice(300); c.rt.on.onFinal('ஆமா');
   await until(() => c.call.s.phase === 'closing' && c.call.state === 'listening');
   assert.equal(c.done(), null, '"anything else?" before hanging up');
   c.rt.on.onFinal('இல்ல, போதும்');
@@ -291,9 +295,9 @@ function rtCall(type, { slot = null, lineMs = 1500, llm = async () => ({ intent:
   c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
   await until(() => c.rt.on && c.call.state === 'listening');
   c.rt.on.onFinal('ஆமாம்.');
-  await until(() => c.call.s.phase === 'closing' && c.call.state === 'speaking' && c.audioMs() > 1800);
-  assert.ok(!c.session.effects.some(e => e.kind === 'dose'), 'nothing saved before "anything else?" is answered');
-  c.rt.on.onFinal('இல்லை, நான் போடல.'); // over the thanks: "no" stops it, and it is a correction
+  await until(() => c.call.s.phase === 'confirm' && c.call.state === 'listening', 12000); // "just to confirm, you took both?"
+  assert.ok(!c.session.effects.some(e => e.kind === 'dose'), 'nothing saved before the confirmation');
+  c.rt.on.onFinal('இல்லை, நான் போடல.'); // the confirmation catches the correction
   await until(() => c.call.s.phase === 'help' && c.call.state === 'listening', 12000); // "can you take them now?"
   c.rt.on.onFinal('இல்ல, இப்போ முடியாது');
   await until(() => c.call.s.phase === 'closing' && /not yet/.test(c.call.s.pending?.outcome ?? '') && c.call.state === 'listening', 12000);
@@ -353,6 +357,8 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
   await until(() => c.rt.on && c.call.state === 'listening');
   c.rt.on.onFinal('எடுத்துட்டேன்');
+  await until(() => c.call.s.phase === 'confirm' && c.call.state === 'listening');
+  c.rt.on.onFinal('ஆமா');
   await until(() => c.call.s.phase === 'closing');
   c.call.onMessage(JSON.stringify({ event: 'stop' }));
   assert.equal(c.done(), 'taken');
@@ -377,7 +383,7 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   assert.equal(c.audioMs(), before);
   c.rt.on.onFinal('Yes, I took both of them.');
   await until(() => c.audioMs() > before + 150);
-  assert.equal(c.call.s.phase, 'closing', 'confirmed: the held reply plays');
+  assert.equal(c.call.s.phase, 'confirm', 'confirmed: the held reply plays ("just to confirm, you took both?")');
   c.call.close('test over');
 }
 // Flux is only asked for English; Tamil and Hindi go to Sarvam.

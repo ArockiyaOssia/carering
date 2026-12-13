@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient, draftReport, cleanReport, REPORT_TYPES } from './llm.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { loadDenoise, setNoiseTuning, noiseTuning, denoiseWanted } from './denoise.js';
+import { loadDenoise, setNoiseTuning, noiseTuning, denoiseWanted, cleanRecording } from './denoise.js';
 import { tts, speak, stt, dictate, dictationReady, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath, voiceProviders, setVoiceChoice, voiceChoice } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource, setStreamMode } from './phone.js';
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls, saveReport, callReport, onPhone, ticketView, alertList, markAlert, savedAnswers, addSavedAnswer, deleteSavedAnswer, callList, callById, setCare, pharmacyList, dispense } from './store.js';
@@ -424,7 +424,9 @@ async function route(req, res, url) {
     // Domain words to expect: a dictation's medical terms (ctx = rx or a report kind), or a call's tablet names (terms).
     try {
       let out = null;
-      if (nova) try { out = await dictate(audio, [...dictationTerms(ctx), ...terms, 'son', 'daughter', 'mobile']); } catch (e) { console.warn(`${e.message}; falling back`); }
+      // Quail before Nova is off by default: measured on spoken prescriptions it lowered Nova's accuracy (10/10 -> 9/10
+      // medicine names with a second voice and a fan; 9/10 -> 8/10 when very noisy). DICTATION_NOISE_FILTER=on turns it on.
+      if (nova) try { const clean = process.env.DICTATION_NOISE_FILTER === 'on' ? await cleanRecording(audio) : { audio, cleaned: false }; out = { ...await dictate(clean.audio, [...dictationTerms(ctx), ...terms, 'son', 'daughter', 'mobile']), noiseFilter: clean.cleaned }; } catch (e) { console.warn(`${e.message}; falling back`); }
       out ??= await stt(audio, lang, 'audio/wav', { only, keyterms: ctx ? dictationTerms(ctx) : terms });
       if (!ctx) return send(res, 200, out);
       const plain = String(out.transcript ?? '').replace(/\((\d{3})\)\s?(\d{3})-(\d{4})/g, '$1$2$3').replace(/\bSun (?=[A-Z][a-z]+)/g, 'Son '); // Indian mobiles, not US format; "son Karthik"

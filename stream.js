@@ -11,7 +11,7 @@
 // "ம்ம்", "ஆமா", "haan ji"), coughs and background noise never stop it.
 // Without a realtime STT (no key, socket refused) the call falls back to per-utterance STT on the
 // energy VAD, as before.
-import { step } from './public/flows.js';
+import { step, offTimeMention } from './public/flows.js';
 import { classify, isBackchannel, line, YES_WORDS } from './public/core.js';
 import { FRAME_BYTES, FRAME_MS, PlaybackClock, cutFade, durationMs, rms } from './audio.js';
 import { stt, ttsStream, openStt, sttStreamReady } from './voice.js';
@@ -273,6 +273,7 @@ export class StreamCall {
         if (this.state === 'ended' || turn !== this.turnNo || !text.trim()) return;
         // The call's language only (the patient chose it): a sentence in another script is never played.
         if ({ en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[lang]?.test(text)) { wrongScript = true; return; }
+        if (offTimeMention(this.s, text)) { wrongScript = true; return; } // another time's tablet named as due now: never played
         spoken++; firstAt ??= Date.now() - t0; this.onLlmStart?.();
         this.say([{ text: text.trim(), lang, streamed: true }], hAt); hAt = null;
       };
