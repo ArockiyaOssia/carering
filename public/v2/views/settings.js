@@ -33,19 +33,21 @@ export async function render(el) {
     ${card('summary', 'Morning summary', `One SMS at ${esc(s.summary?.time ?? '07:30')}: red flags, questions waiting, and who needs you today. It goes to your mobile above.`, `
       <div class="toggles"><button class="btn" id="sendNow">${icon('phone')} Text it to me now</button></div>`, false)}
 
-    ${card('calls', 'Calls', 'Defaults for new patients. Each patient can change their own times on a call.', `<div class="form-grid">
+    ${card('voice', 'Calls voice', 'The voice patients hear, and how much background noise is removed from their side before CareRing listens. The next call uses these.', voiceBody(s), true)}
+
+    ${card('calls', 'Call times', 'Defaults for new patients. Each patient can change their own times on a call.', `<div class="form-grid">
       <label class="field s2">Call language<select class="select" name="language">${['Tamil', 'Hindi', 'English'].map(l => `<option${s.defaults?.language === l ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       ${SLOTS.map(t => `<label class="field s2">${t[0].toUpperCase() + t.slice(1)} call<input class="input" type="time" name="t-${t}" value="${esc(s.defaults?.callTimes?.[t] ?? '')}"></label>`).join('')}
-      <label class="field s3">Answer questions within (hours)<input class="input" type="number" min="1" max="48" name="replyWithinHours" value="${esc(s.replyWithinHours ?? 8)}"></label>
     </div>`, true, true)}
 
     ${card('instructions', 'Standing instructions', 'Rules you approve once. Calls repeat them word for word as "Dr. Meena says…"; anything else goes to you as a question.', `
       <div class="grid" id="instr">${(s.instructions ?? []).map((x, i) => instrRow(x, i)).join('') || '<div class="empty">None yet. Without one, late or doubled tablets always come to you.</div>'}</div>
       <div class="toggles" style="margin-top:10px"><button class="btn" id="addInstr" type="button">${icon('plus')} Add an instruction</button></div>`, true, true)}
 
-    ${card('covering', 'Covering doctor', 'Gets questions that pass their promised time, and everything while you are on leave.', `<div class="form-grid">
-      <label class="field s3">Name<input class="input" name="cname" value="${esc(s.covering?.name ?? '')}"></label>
-      <label class="field s3">Mobile<input class="input" name="cphone" value="${esc(s.covering?.phone ?? '')}"></label></div>`, true, true)}
+    ${card('covering', 'Questions and the covering doctor', 'Patients are told when to expect your answer. Questions past that time go to the covering doctor, and everything does while you are on leave.', `<div class="form-grid">
+      <label class="field s2">Answer within (hours)<input class="input" type="number" min="1" max="72" name="replyWithinHours" value="${esc(s.replyWithinHours ?? 8)}"></label>
+      <label class="field s2">Covering doctor<input class="input" name="cname" value="${esc(s.covering?.name ?? '')}" placeholder="Dr. Arul"></label>
+      <label class="field s2">Their mobile<input class="input" name="cphone" inputmode="numeric" maxlength="16" value="${esc(s.covering?.phone ?? '')}" placeholder="10 digits"></label></div>`)}
 
     ${card('messages', 'Messages you approve once', 'These go out without asking you again. {name}, {tablet}, {days}, {clinic} and similar are filled in.', `<div class="grid">
       ${Object.entries(MSG).map(([k, label]) => `<label class="field">${label}<textarea class="textarea" rows="2" name="m-${k}">${esc(s.messages?.[k] ?? '')}</textarea></label>`).join('')}</div>`, true, true)}
@@ -54,21 +56,25 @@ export async function render(el) {
   </div>`;
 
   const val = n => el.querySelector(`[name="${n}"]`)?.value.trim() ?? '';
+  const mobile = n => val(n).replace(/\D/g, '').replace(/^91(?=\d{10}$)/, ''); // "+91 90000 00999" or "9000000999"
   const gather = id => ({
-    profile: () => ({ doctor: { ...d, name: val('name'), ...(more && { qualification: val('qualification'), regNo: val('regNo'), clinic: val('clinic'), address: val('address') }) }, doctorPhone: val('doctorPhone') }),
-    calls: () => ({ defaults: { language: val('language'), callTimes: Object.fromEntries(SLOTS.map(t => [t, val(`t-${t}`)])) }, replyWithinHours: Number(val('replyWithinHours')) || 8 }),
+    profile: () => ({ doctor: { ...d, name: val('name'), ...(more && { qualification: val('qualification'), regNo: val('regNo'), clinic: val('clinic'), address: val('address') }) }, doctorPhone: mobile('doctorPhone') }),
+    calls: () => ({ defaults: { language: val('language'), callTimes: Object.fromEntries(SLOTS.map(t => [t, val(`t-${t}`)])) } }),
+    voice: () => ({ voice: el.querySelector('[name=voiceChoice]:checked')?.value, noise: { strength: Number(val('nStrength')), gateDb: Number(val('nGateDb')), gate: el.querySelector('[name=nGate]').checked } }),
     instructions: () => ({ instructions: [...el.querySelectorAll('[data-instr]')].map(r => ({ id: r.dataset.instr, situation: r.querySelector('[data-k=situation]').value.trim(), says: r.querySelector('[data-k=says]').value.trim() })).filter(x => x.situation && x.says) }),
-    covering: () => ({ covering: val('cname') ? { name: val('cname'), phone: val('cphone') } : null }),
+    covering: () => ({ replyWithinHours: Number(val('replyWithinHours')) || 8, covering: val('cname') ? { name: val('cname'), phone: mobile('cphone') } : null }),
     messages: () => ({ messages: Object.fromEntries(Object.keys(MSG).map(k => [k, val(`m-${k}`)])) }),
     pharmacies: () => ({ pharmacies: val('pharmacies').split('\n').map(x => x.trim()).filter(Boolean) }),
   })[id]();
 
+  el.oninput = e => { const o = el.querySelector(`[data-out="${e.target.name}"]`); if (o) o.textContent = e.target.name === 'nStrength' ? `${Math.round(e.target.value * 100)}%` : e.target.value; };
   let mic = null, stop = null, timer = null;
   el.onclick = async e => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.save) {
-      if (b.dataset.save === 'profile' && val('doctorPhone') && !/^[6-9]\d{9}$/.test(val('doctorPhone'))) return toast('Your mobile must be 10 digits.', 'err');
+      if (b.dataset.save === 'profile' && val('doctorPhone') && !/^[6-9]\d{9}$/.test(mobile('doctorPhone'))) return toast('Your mobile must be 10 digits.', 'err');
+      if (b.dataset.save === 'covering' && val('cphone') && !/^[6-9]\d{9}$/.test(mobile('cphone'))) return toast('The covering doctor\'s mobile must be 10 digits.', 'err');
       b.disabled = true;
       try { await api('/settings', { method: 'PUT', body: gather(b.dataset.save) }); toast('Saved'); } catch (err) { fail(err); } finally { b.disabled = false; }
     } else if (b.id === 'addInstr') {
@@ -100,6 +106,22 @@ export async function render(el) {
     }
   };
   return () => { clearTimeout(timer); stop?.(); };
+}
+
+// Voice choice and the noise filter for the patient's side of the call (server: voice, noise in /api/settings).
+const VOICES = [['cartesia', 'Cartesia', 'One voice for Tamil, Hindi and English, reads code-mix naturally, starts in about 0.1 s.'], ['sarvam', 'Sarvam', 'Indian voices for Tamil and Hindi.'], ['elevenlabs', 'ElevenLabs', 'Natural English and Hindi; the usual backup.']];
+function voiceBody(s) {
+  const v = s.voice ?? { choice: 'cartesia', available: { cartesia: true, sarvam: true, elevenlabs: true } }, n = s.noise ?? { on: true, strength: 1, gateDb: 12, gate: true };
+  const list = VOICES.filter(([k]) => v.available?.[k]);
+  return `${list.length ? `<fieldset class="plainset voice-pick"><legend class="field" style="margin-bottom:6px">Voice</legend>${list.map(([k, name, why]) => `<label class="voice-opt"><input type="radio" name="voiceChoice" value="${k}"${(v.choice ?? list[0][0]) === k ? ' checked' : ''}><span><b>${name}</b><small>${why}</small></span></label>`).join('')}
+      <p class="small muted" style="margin:6px 0 0">The others are the backup: if the first fails, calls carry on with the next.</p></fieldset>` : '<p class="notice small" style="margin:0">No voice key is set on the server: calls use the browser\'s voice.</p>'}
+    <fieldset class="plainset" style="margin-top:14px"${n.on ? '' : ' disabled'}><legend class="field" style="margin-bottom:6px">Background noise on the patient's side</legend>
+      ${n.on ? '' : '<p class="notice small" style="margin:0 0 8px">The noise filter is off on this server (it needs AIC_SDK_LICENSE).</p>'}
+      <div class="form-grid">
+        <label class="field s3">Noise and other voices removed: <b data-out="nStrength">${Math.round((n.strength ?? 1) * 100)}%</b><input type="range" name="nStrength" min="0" max="1" step="0.1" value="${esc(n.strength ?? 1)}"></label>
+        <label class="field s3">Pass sound within <b data-out="nGateDb">${esc(n.gateDb ?? 12)}</b> dB of the patient's own voice<input type="range" name="nGateDb" min="3" max="30" step="1" value="${esc(n.gateDb ?? 12)}"></label>
+        <label class="check s6"><input type="checkbox" name="nGate"${n.gate !== false ? ' checked' : ''}> Ignore people talking further away from the phone</label>
+      </div></fieldset>`;
 }
 
 const instrRow = (x, i) => `<div class="instr" data-instr="${esc(x.id)}"><label class="field">When<input class="input" data-k="situation" value="${esc(x.situation)}" placeholder="A tablet is late, within 4 hours"></label>

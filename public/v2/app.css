@@ -505,3 +505,9 @@ main:has(> .lp) { padding: 0 0 40px; }
 @media (max-width: 640px) { .pt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .report-doc .sign { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); font-size: .9em; }
 .report-doc .sign b { display: block; }
+
+.voice-pick { display: grid; gap: 8px; }
+.voice-opt { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.voice-opt:has(input:checked) { border-color: rgb(var(--accent)); background: rgb(var(--accent) / .06); }
+.voice-opt input { margin-top: 3px; accent-color: rgb(var(--accent)); } .voice-opt b { display: block; } .voice-opt small { color: var(--muted); }
+input[type=range] { width: 100%; accent-color: rgb(var(--accent)); }

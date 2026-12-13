@@ -326,7 +326,11 @@ const ROUTES = [
     return withName(c);
   }],
   ['GET', /^\/settings$/, () => db.settings],
-  ['PUT', /^\/settings$/, (m, b) => { db.settings = { ...db.settings, ...b }; save(); return db.settings; }],
+  ['PUT', /^\/settings$/, (m, b) => {
+    const { voice, noise, ...rest } = b; // the screen sends the chosen voice name and the noise numbers
+    db.settings = { ...db.settings, ...rest, ...(voice && { voice: { ...(db.settings.voice ?? { available: { cartesia: true, sarvam: true, elevenlabs: true } }), choice: voice } }), ...(noise && { noise: { on: true, ...db.settings.noise, ...noise } }) };
+    save(); return db.settings;
+  }],
   ['POST', /^\/intro$/, () => { db.settings.intro = { at: new Date().toISOString() }; save(); return db.settings.intro; }],
   ['DELETE', /^\/intro$/, () => { db.settings.intro = null; save(); return { ok: true }; }],
   ['POST', /^\/summary\/send$/, () => ({ status: 'sample', note: 'Sample data: the summary is not texted.' })],

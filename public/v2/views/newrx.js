@@ -63,7 +63,7 @@ export async function render(el) {
     <section class="rise"><div class="sec-head"><h2>Guardians and pharmacy</h2></div>
       <div class="grid" id="guardians"></div>
       <div class="toggles" style="margin-top:10px"><button class="btn" id="addGuardian">${icon('plus')} Add a guardian</button>
-        <label class="field" style="margin-left:auto;min-width:220px"${can('pharmacy') ? '' : ' hidden'}>Pharmacy<select class="select" id="pharmacy">${(settings.pharmacies ?? []).map(x => `<option>${esc(x)}</option>`).join('')}<option value="">Patient will buy elsewhere</option></select></label></div></section>
+        <label class="field" style="margin-left:auto;min-width:220px"${can('pharmacy') && settings.pharmacies?.length ? '' : ' hidden'}>Pharmacy<select class="select" id="pharmacy">${(settings.pharmacies ?? []).map(x => `<option>${esc(x)}</option>`).join('')}<option value="">Patient will buy elsewhere</option></select></label></div></section>
     </div>
 
     <div class="approve-bar" id="bar" hidden>
@@ -172,7 +172,7 @@ export async function render(el) {
     const c = checks();
     $('#checks').innerHTML = c.length ? `<section class="checks" aria-live="polite"><h2>${icon('alert')} Things to double-check</h2><ul>${c.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="tiny" style="margin:8px 0 0;color:#6b4600">CareRing never changes a medicine on its own; it only points.</p></section>` : '';
     const need = missing();
-    $('#need').innerHTML = need.length ? `<span class="need-short"><b>${need.length} still needed</b></span><span class="need-full"><b>Still needed:</b> ${esc(need.join(', '))}.</span>` : `<b class="tone-good">Ready.</b> Approving books the calls${can('pharmacy') ? ', sends the pharmacy copy' : ''} and tells the guardians.`;
+    $('#need').innerHTML = need.length ? `<span class="need-short"><b>${need.length} still needed</b></span><span class="need-full"><b>Still needed:</b> ${esc(need.join(', '))}.</span>` : `<b class="tone-good">Ready.</b> Approving books the calls${s.pharmacy ? ', sends the pharmacy copy' : ''} and tells the guardians.`;
     $('#approve').disabled = need.length > 0;
   }
 
