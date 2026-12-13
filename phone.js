@@ -164,7 +164,7 @@ export async function placeCall(base, { p, type, slot, retry, answer, intro }, o
 }
 
 // The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit (Plivo: 60 s) still has room for the audio.
-const who = s => ({ name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor, vars: s.p.vars, savedAt: s.p.savedAt, diagnosis: s.p.diagnosis, advice: s.p.advice, followUp: s.p.followUp, hearingMode: s.p.hearingMode, callTimes: s.p.callTimes, call: { type: s.type, slot: s.slot, retry: s.retry } });
+const who = s => ({ name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor, clinic: s.p.clinic, vars: s.p.vars, savedAt: s.p.savedAt, diagnosis: s.p.diagnosis, advice: s.p.advice, followUp: s.p.followUp, hearingMode: s.p.hearingMode, callTimes: s.p.callTimes, call: { type: s.type, slot: s.slot, retry: s.retry } });
 export const talk = s => req => Promise.race([
   converse({ patient: who(s), plan: s.p.plan, ...req }),
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),

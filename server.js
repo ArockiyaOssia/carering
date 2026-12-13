@@ -131,7 +131,8 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[answer?.report ? 'report' : type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats, durationS: x.durationS, identity: x.identity, lang: x.s?.p?.lang }));
+    const who = { ...p, doctor: db.settings.doctorName || p.doctor, clinic: db.settings.clinicName || '' }; // the names in Settings now, not at the time of the prescription
+    await placeCall(base, { p: who, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats, durationS: x.durationS, identity: x.identity, lang: x.s?.p?.lang }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
@@ -277,6 +278,7 @@ async function route(req, res, url) {
       db.settings[key] = v;
     }
     if ('doctorName' in b) db.settings.doctorName = String(b.doctorName ?? '').trim().slice(0, 40);
+    if ('clinicName' in b) db.settings.clinicName = String(b.clinicName ?? '').trim().slice(0, 60);
     if (['cartesia', 'sarvam', 'elevenlabs'].includes(b.voice)) { db.settings.voice = b.voice; setVoiceChoice(b.voice); }
     if (b.noise && typeof b.noise === 'object') db.settings.noise = setNoiseTuning({ ...noiseTuning(), ...b.noise }); // next call uses it
     if (['turns', 'live'].includes(b.callMode)) db.settings.callMode = b.callMode;
