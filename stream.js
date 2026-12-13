@@ -16,6 +16,7 @@ import { classify, isBackchannel, line, YES_WORDS } from './public/core.js';
 import { FRAME_BYTES, FRAME_MS, PlaybackClock, cutFade, durationMs, rms } from './audio.js';
 import { stt, ttsStream, openStt, sttStreamReady } from './voice.js';
 import { CallRecorder } from './recorder.js';
+import { makeCleaner } from './denoise.js';
 
 export const TUNING = {
   startMs: 160,        // speech this long starts an utterance while the agent is quiet
@@ -86,6 +87,9 @@ export class StreamCall {
     this.stt = deps.stt ?? stt;
     this.openStt = deps.openStt !== undefined ? deps.openStt : sttStreamReady() ? openStt : null;
     this.intro = deps.intro ?? (() => null);
+    // Crowded places: Quail Voice Focus plus a near-talker gate on the patient's audio before speech-to-text (denoise.js).
+    this.cleaner = deps.cleaner !== undefined ? deps.cleaner : makeCleaner();
+    this.uttLevels = [];
     this.clock = new PlaybackClock({ leadMs: TUNING.leadMs, now: deps.now });
     this.gen = 0;                 // bumped on every pause/cut: frames of an older generation are never sent
     this.queue = [];              // lines waiting to play: { text, en, lang, audio: LineAudio, pos }
@@ -133,7 +137,8 @@ export class StreamCall {
     this.keepEnd(); // they hung up after hearing the goodbye: it stands
     // Hung up at "anything else?": what the call decided stands too (the dose, the call-back).
     if (this.s.pending) { this.session.effects.push(...this.s.pending.effects); this.ending ??= this.s.pending.outcome; this.s.pending = null; }
-    this.ev('close', { outcome: this.ending ?? outcome });
+    this.cleaner?.close();
+    this.ev('close', { outcome: this.ending ?? outcome, callerDb: this.cleaner?.callerDb ?? null, noiseFilter: Boolean(this.cleaner?.on) });
     this.rec?.save(this.session.lines).catch(e => console.warn(`call recording: ${e.message}`));
     this.finishCall(this.ending ?? outcome);
   }
@@ -224,6 +229,9 @@ export class StreamCall {
   }
 
   async onFinal(text) {
+    // The caller's own words: learn how loud they speak, so the gate can tell them from people around them.
+    if (text && this.cleaner && this.uttLevels.length >= 5) { const l = [...this.uttLevels].sort((a, b) => a - b); this.cleaner.learn(l[l.length >> 1]); }
+    this.uttLevels = [];
     if (this.speculative && this.confirmSpeculative(text)) return;
     const heardAt = Date.now(), barged = this.state === 'paused' || this.barged;
     this.ev('utterance', { text, source: this.rt?.name, state: this.state, sinceSpeechEnd: this.vad.endAt ? heardAt - this.vad.endAt : null });
@@ -512,8 +520,10 @@ export class StreamCall {
     this.rec?.inbound(f, level, this.state, this.threshold(overAgent || v.barged));
     if (this.state === 'ended' || this.state === 'starting') { v.pre = []; return; }
     const rtMode = this.rt || this.reconnecting;
-    if (rtMode) { // the realtime STT hears everything; its own VAD ends the turns
-      this.toStt.push(f);
+    if (rtMode) { // the realtime STT hears everything (cleaned and gated in a crowd); its own VAD ends the turns
+      const c = this.cleaner ? this.cleaner.clean(f) : { audio: f, passed: true, level: null };
+      if (c.passed && v.speaking && c.level != null) this.uttLevels.push(c.level);
+      this.toStt.push(c.audio);
       if (this.rt && this.toStt.length * FRAME_MS >= TUNING.sttChunkMs) { this.rt.send(Buffer.concat(this.toStt)); this.toStt = []; }
       else if (!this.rt && this.toStt.length > 3000 / FRAME_MS) this.toStt.shift(); // keep the last 3 s while reconnecting
     }

@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
+import { loadDenoise } from './denoise.js';
 import { tts, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource } from './phone.js';
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls } from './store.js';
 import { SLOTS, medsFor } from './public/core.js';
 
 setIntroSource(() => db.intro ?? null);
+loadDenoise(); // Quail model ready before the first call (downloads once on a fresh server)
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
 // A restart or deploy mid-call leaves its job "calling" for ever (the scheduler only picks up pending jobs):
 // treat it as failed, which still books tomorrow's dose call.

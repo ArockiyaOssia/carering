@@ -85,6 +85,26 @@ assert.equal(voice.voiceName(), 'ElevenLabs Flash');
   assert.equal(keys.classify({ status: 402, text: '{"detail":{"status":"paid_plan_required"}}' }), null, 'a voice not on the plan is not the key');
   assert.equal(keys.classify({ status: 400, text: 'insufficient text length' }), null);
 }
+// Crowded room: the near-talker gate (denoise.js) passes the caller, turns quieter chatter into silence.
+{
+  const { makeCleaner } = await import('./denoise.js');
+  delete process.env.AIC_SDK_LICENSE;
+  assert.equal(makeCleaner(), null, 'off without a key: the call hears the raw line');
+  process.env.AIC_SDK_LICENSE = 'test-key';
+  const c = makeCleaner(); // the model is not loaded in tests: the gate alone
+  const at = db => tone(20, 32768 * 10 ** (db / 20) * Math.SQRT2);
+  const run = (db, n = 30) => { let passed = 0; for (let i = 0; i < n; i++) passed += c.clean(at(db)).passed; return passed; };
+  assert.equal(run(-50), 0, 'a far crowd before the caller spoke: silence');
+  assert.ok(run(-22) >= 29, 'the caller near the phone passes');
+  c.learn(-20);
+  for (let i = 0; i < 25; i++) c.clean(at(-60)); // let the 400 ms hold run out
+  assert.equal(run(-33), 0, 'chatter 13 dB under the caller is gated out');
+  assert.ok(run(-26) >= 29, 'the caller speaking a little softer still passes');
+  for (let i = 0; i < 25; i++) c.clean(at(-60)); // 400 ms hold after speech, then closed
+  const out = c.clean(at(-45));
+  assert.ok(!out.passed && out.audio.length === 640 && out.audio.every(b => b === 0), 'gated audio is silence of the same length: the stream keeps its timing');
+  delete process.env.AIC_SDK_LICENSE;
+}
 console.log('voice checks passed');
 
 // ---------- streamed calls over a fake media socket ----------
