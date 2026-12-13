@@ -358,11 +358,18 @@ export function infoRequest(text) {
 // A listener's "keep going" while the agent talks: "haan", "ji", "ம்ம்", "சரி", "ok". Short and nothing else.
 // Used for barge-in: these words over the agent's explanation must not stop it (an older patient says
 // "aamaa" after every sentence). Words that ask for the floor ("ruko", "kya?", "hello?", "wait") are not here.
-const BACKCHANNEL = ['haan', 'han', 'ha', 'haa', 'ji', 'hmm', 'hm', 'mm', 'mmm', 'ok', 'okay', 'achha', 'acha', 'accha', 'theek', 'thik', 'hai', 'sari', 'seri', 'aamaa', 'aama', 'ama', 'yes', 'yeah', 'right', 'uh', 'huh', 'aah',
-  'हाँ', 'हां', 'हा', 'जी', 'अच्छा', 'ठीक', 'है', 'हम्म', 'ओके', 'ஆமா', 'ஆமாம்', 'ம்ம்', 'ம்', 'சரி', 'சரிங்க', 'ஓகே', 'ஹ்ம்'];
+// Listening sounds only: "mm", "uh", "hmm", "ohh", "aah" (and "ok ok", which patients say just to keep the agent going).
+// Words like yes, no, ஆமா, ஆமாம், haan, ji, சரி are answers, never listening noises.
+const BACKCHANNEL = ['hmm', 'hm', 'mm', 'mmm', 'uh', 'uhh', 'huh', 'um', 'umm', 'ah', 'aah', 'oh', 'ohh', 'ooh', 'aha', 'ok', 'okay', 'ம்ம்', 'ம்', 'ஹ்ம்', 'ஓ', 'ஆ', 'ஓகே', 'हम्म', 'हम', 'ओह', 'आह', 'उह', 'ओके'];
+// Yes in the languages patients use: an answer to "shall we talk in Tamil?" and to "have you taken it?".
+export const YES_WORDS = ['yes', 'yeah', 'yep', 'haan', 'han', 'ha', 'haa', 'ji', 'aamaa', 'aama', 'amam', 'aamam', 'sari', 'seri', 'achha', 'acha', 'theek', 'ஆமா', 'ஆமாம்', 'ஆம்', 'சரி', 'சரிங்க', 'हाँ', 'हां', 'हा', 'जी', 'अच्छा', 'ठीक'];
+// Listening sounds and fillers in any spelling: "mm mm", "hmmm", "ohh", "uhh uhh", "aah", "ம்ம்ம்", "ஓஹோ", "हम्म".
+const FILLER = /^(m+|h+m+|u+h+|u+m+|a+h+|o+h+|o+|e+h+|ah+a+|uh-?huh|mm-?hmm|(?:ம்)+|ஹ்(?:ம்)+|ஓ+|ஓஹோ|ஆ+|ஆஹா|ஏ+|(?:உம்)+|हम्+|(?:हम्म)+|ओह+|ओ+|आह+|उह+|अं+)$/;
+const isFiller = w => BACKCHANNEL.includes(w) || FILLER.test(w);
+// Only listening, not an interruption: up to 4 such words ("ok ok", "haan haan ji", "ம்ம் சரி சரி").
 export function isBackchannel(text) {
   const words = norm(text).trim().split(' ').filter(Boolean);
-  return words.length > 0 && words.length <= 3 && !/\?/.test(text) && words.every(w => BACKCHANNEL.includes(w));
+  return words.length > 0 && words.length <= 4 && !/\?/.test(text) && words.every(isFiller);
 }
 
 export function classifyDoubt(text, meds) {
@@ -499,7 +506,7 @@ export function langChoice(text = '', key = '', offered = '') {
   // Speech-to-text spells the word loosely ("Tama'l", "thamil", "tamizh", "hindee"), so match the sound, not the spelling.
   if (key === '1' || /\bt[h]?am[a-z']{0,3}[lz]h?\b|thamizh|தமி|டமில்/i.test(t)) return 'ta';
   if (key === '2' || /\bh?ind(?:[iy]+|e+)\b|हिंदी|हिन्दी|हिंदि/i.test(t)) return 'hi';
-  if (offered && t && isBackchannel(t)) return offered; // "yes" to "shall we talk in Tamil?"
+  if (offered && t && norm(t).trim().split(' ').filter(Boolean).every(w => YES_WORDS.includes(w) || isBackchannel(w))) return offered; // "yes" / "ஆமா" to "shall we talk in Tamil?"
   if (/[஀-௿]/.test(t)) return 'ta';
   if (/[ऀ-ॿ]/.test(t)) return 'hi';
   return '';
