@@ -93,7 +93,7 @@ assert.equal(db.reports.find(r => r.id === saved.id).patientSummary, 'Your scan 
 const { startCall, step, noAnswer } = await import('./public/flows.js');
 const s = startCall({ type: 'answer', p: db.patients[0], answer: job.answer });
 const out = step(s, { type: 'start' });
-assert.match(out.say.map(x => x.text).join(' '), /ரிப்போர்ட்/);
+assert.match(out.say.map(x => x.text).join(' '), /report/);
 assert.ok(out.say.some(x => x.text === step1.said.text));
 assert.match(noAnswer(s).effects[0].text, /call about their report/);
 console.log('report checks passed');

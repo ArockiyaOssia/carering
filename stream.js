@@ -138,7 +138,7 @@ export class StreamCall {
     // Hung up at "anything else?": what the call decided stands too (the dose, the call-back).
     if (this.s.pending) { this.session.effects.push(...this.s.pending.effects); this.ending ??= this.s.pending.outcome; this.s.pending = null; }
     this.cleaner?.close();
-    this.ev('close', { outcome: this.ending ?? outcome, callerDb: this.cleaner?.callerDb ?? null, noiseFilter: Boolean(this.cleaner?.on) });
+    this.ev('close', { outcome: this.ending ?? outcome, callerDb: this.cleaner?.callerDb ?? null, noiseFilter: Boolean(this.cleaner?.on), noise: this.cleaner?.tuning ?? null });
     this.rec?.save(this.session.lines).catch(e => console.warn(`call recording: ${e.message}`));
     this.finishCall(this.ending ?? outcome);
   }
@@ -322,7 +322,7 @@ export class StreamCall {
     const audio = new LineAudio();
     (async () => {
       try {
-        const out = await this.tts(text, lang);
+        const out = await this.tts(text, lang, Boolean(this.s.p.hearingMode)); // hearing mode: a slower voice
         if (out && typeof out[Symbol.asyncIterator] === 'function') { for await (const c of out) audio.push(c); }
         else if (out?.length) audio.push(out);
         audio.end(!audio.frames.length);

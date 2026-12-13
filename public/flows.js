@@ -51,6 +51,11 @@ export function step(s, input) {
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
+  // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
+  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && signals(input.text).voicemail && s.history.filter(h => h.who === 'patient').length <= 3) {
+    out.effects.push({ kind: 'retry', minutes: 30 });
+    s.phase = 'done'; out.end = 'not answered (voicemail): calling back'; return out;
+  }
   // ----- shared moves -----
   const red = (flag, text) => { add('redAction'); effect({ kind: 'alert', flag, text }); return finish(`RED FLAG: ${FLAG_EN[flag] ?? FLAG_EN.other}`); };
   const onFlag = c => { // danger words win; ask once only if the line was unclear or had a "no" in it
@@ -99,8 +104,10 @@ export function step(s, input) {
     if (s.phase === 'med') { add('checkMed', { med: s.meds[s.i] }); return listen('med', 'teachMed', { label: 'teach-back' }); }
     if (s.phase === 'qa') { add('anyMore'); return listen('qa', 'qa', { label: 'question' }); }
     if (s.phase === 'confirm') { add('doseConfirm'); return listen('confirm', 'yesno'); }
-    if (s.phase === 'help') { add('helpWait'); return listen('help', 'yesno', { timeout: 45, label: 'taking it now' }); }
-    add(s.p.proxy ? 'doseAskFamily' : 'doseAsk'); return listen('dose', 'dose');
+    if (s.phase === 'help') return waitOn();
+    if (s.p.proxy) add('doseAskFamily'); else if (s.asked) add('doseAskAgain', { n: s.asked }); else add('doseAsk');
+    s.asked = (s.asked ?? 0) + 1;
+    return listen('dose', 'dose');
   };
 
   // ----- dose call -----
@@ -126,7 +133,7 @@ export function step(s, input) {
   const notTaken = who => {
     // Not taken yet at tablet time: offer to wait on the line while they take it, once, before booking a call-back
     // (a real call went straight to "I'll call back in 30 minutes" and hung up).
-    if (!s.retry && who !== 'other_person' && s.phase === 'dose' && !s.offered) {
+    if (who !== 'other_person' && s.phase === 'dose' && !s.offered) {
       s.offered = true; s.missing = s.missing?.length ? s.missing : [...s.meds]; s.took ??= [];
       add('helpNow');
       return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
@@ -137,6 +144,41 @@ export function step(s, input) {
     if (some) dose('partial', 'not_taken');
     effect({ kind: 'retry', minutes: 30 });
     return closing(`${who === 'other_person' ? 'someone else answered' : some ? 'partly taken' : 'not yet'}: calling back later`);
+  };
+  // Questions about the tablets themselves are answered from the prescription, never the model (it dropped tablets twice
+  // on real calls: "only the white one", "only the pink one at night").
+  const isQuestion = t => /\?|எது|என்ன|எந்த|எப்போ|எப்ப|which|what|when|कौन|क्या|कब/i.test(t);
+  const tabletQuestion = text => {
+    const times = timesSaid(text), named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))];
+    const back = () => (s.phase === 'closing' ? (add('anyMore'), listen('closing', 'yesno', { timeout: 7, label: 'anything else' })) : reask());
+    if (s.type === 'dose' && /நாளைக்கு|நாளை|tomorrow|कल\b|अगली|next call|அடுத்த call/i.test(text) && /call|கால்|எப்போ|எப்ப|when|कब/i.test(text)) { // "when will you call tomorrow morning?"
+      add('nextCall', { times: times.length ? times : null }); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : back();
+    }
+    if (s.type === 'dose' && /எந்த call|என்ன call|which call|what call|कौन सी call|किस की call/i.test(text)) { add('thisCall', { meds: s.missing?.length ? s.missing : s.meds, n: s.thisCallSaid ?? 0 }); s.thisCallSaid = (s.thisCallSaid ?? 0) + 1; return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : back(); }
+    if (s.type === 'dose' && times.length && isQuestion(text) && (times.length > 1 || times.includes(s.slot) || /இப்போ|இப்ப|இது|now|this call|\bcall\b/i.test(text))) { // "is this call for morning or night?"
+      add('thisCall', { meds: s.missing?.length ? s.missing : s.meds, n: s.thisCallSaid ?? 0 }); s.thisCallSaid = (s.thisCallSaid ?? 0) + 1;
+      return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : back();
+    }
+    if (times.length && (isQuestion(text) || signals(text).otherTime)) { add('scheduleAll', { times }); return back(); } // "நைட்டுக்கு எது?"
+    const shortCheck = text.trim().split(/\s+/).length <= 3 && !/எதுக்கு|ஏன்|why|what for|क्यों|किस लिए/i.test(text);
+    if (named.length === 1 && shortCheck && /\?|ஆ$|ஆ\?|-ஆ|அதுவா|இதுவா|this one|that one|यही|वही/i.test(text.trim()) && s.type === 'dose') { // "White color-ஆ?", never "why the yellow one?"
+      const med = named[0], due = s.meds.includes(med);
+      add('isItThis', { yes: due, med, meds: s.meds, rest: s.meds.filter(m => m !== med) });
+      return due && s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : back();
+    }
+    return null;
+  };
+  // "Which tablet do I take?": this time's tablets by look, the others "not now", then wait on the line while they take them.
+  const whichNow = () => {
+    const notYet = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m));
+    const others = s.p.plan.medicines.filter(m => !s.meds.some(x => x.name === m.name)); // other times' tablets: "not now"
+    s.missing = notYet.length ? notYet : [...s.meds]; s.took ??= [];
+    if (signals(s.lastText).otherTime) { add('scheduleAll'); add('anyMore'); return listen(s.phase === 'closing' ? 'closing' : s.phase, 'yesno', { timeout: 10 }); } // tomorrow / at night: the whole day (what the call decided stays)
+    if (/^taken/.test(s.pending?.outcome ?? '')) { add('nowTabletsShort', { meds: s.meds }); add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); } // already taken: just say which they were
+    s.pending = null; // a help request at "anything else?" reopens the help
+    if (s.whichTold) add('nowTabletsShort', { meds: s.missing }); else add('nowTablets', { meds: s.missing, others }); // the long version once
+    s.whichTold = true;
+    return waitOn();
   };
   // Took a tablet twice: nothing more now, the doctor hears at once (a ticket, which also tells the family).
   const doubleDose = text => {
@@ -157,14 +199,20 @@ export function step(s, input) {
     add('ranOut', { meds: out });
     return closing(`${out.map(m => m.name).join(', ')} ran out: family and doctor told`);
   };
+  // Wait on the line while they take it: the full line once, then short and varied.
+  const waitOn = (label = 'taking it now') => {
+    if (s.waitSaid) add('helpWaitShort', { n: s.waitSaid }); else add('helpWait');
+    s.waitSaid = (s.waitSaid ?? 0) + 1;
+    return listen('help', 'yesno', { timeout: 45, label });
+  };
   // Some tablets taken, some not: name the missing one by colour and wait on the line while they take it.
   const medsNamed = list => s.meds.filter(m => (list ?? []).some(n => { const t = String(n).toLowerCase(); return t && (t.includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(t) || (m.colour && t.includes(m.colour))); }));
   const partly = r => {
     const missing = medsNamed(r.missing), took = medsNamed(r.took).filter(m => !missing.includes(m));
     if (!missing.length || missing.length === s.meds.length || s.phase !== 'dose') return null;
-    s.missing = missing; s.took = took.length ? took : s.meds.filter(m => !missing.includes(m));
-    add('helpWait');
-    return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
+    if (!took.length) return null; // "didn't take" with one tablet named is not "took the others": no evidence, so not partial
+    s.missing = missing; s.took = took;
+    return waitOn();
   };
   const keypad = () => { add('keypad'); s.phase = 'keypad'; out.listen = { mode: 'voice', chips: 'yesno', timeout: 10 }; return out; };
   const unclearDose = why => { add('bye'); dose('unclear'); return finish(why); };
@@ -186,7 +234,7 @@ export function step(s, input) {
       if (input.reply) s.history.push({ who: 'agent', text: input.reply });
       if (input.intent === 'ask_doctor') s.pending.effects.push({ kind: 'ticket', question: input.doctor_question || s.lastText });
       if (input.intent === 'not_taken' && /^taken/.test(s.pending?.outcome ?? '')) { s.pending = null; s.took = null; s.missing = null; s.phase = 'dose'; return partly(input) ?? notTaken(); } // "no, I did not take it": the yes was wrong
-      if (['answered', 'ask_doctor', 'off_topic'].includes(input.intent) && s.closes < 3) { s.closes++; add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
+      if (input.intent !== 'end_call' && input.intent !== 'no_more_questions' && s.closes < 4) { s.closes++; add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
       return goodbye();
     }
     // spoken: a streamed call already played the reply sentence by sentence while the model wrote it.
@@ -215,7 +263,15 @@ export function step(s, input) {
       return listen(s.phase, s.phase === 'med' ? 'teachMed' : s.phase, s.phase === 'med' ? { label: 'teach-back' } : s.phase === 'qa' ? { label: 'question' } : {});
     }
     if (++s.chats > 4) return s.phase === 'med' ? nextMed() : s.phase === 'qa' ? closeExplain() : yesNo(); // keep the call short
-    return reask(); // answered / off topic / doctor question: back to what we were asking
+    // answered / off topic / doctor question: the model's own words already brought them back. A scripted
+    // re-ask on top of every reply is what made calls sound pre-recorded; only when it said nothing.
+    if (s.type === 'dose' && ['dose', 'help', 'confirm'].includes(s.phase) && input.reply) {
+      const due = s.phase === 'help' && s.missing?.length ? s.missing : s.meds;
+      const said = new Set(medMentions(input.reply, s.meds).map(m => s.meds[m.med]));
+      if (said.size && due.some(m => !said.has(m))) add('nowTabletsShort', { meds: due }); // the model left a tablet out: say all of them
+    }
+    if (input.reply && /[?？]/.test(input.reply)) return listen(s.phase, s.phase === 'med' ? 'teachMed' : s.phase, s.phase === 'med' ? { label: 'teach-back' } : s.phase === 'qa' ? { label: 'question' } : {});
+    return reask(); // it answered without asking: one short question (the full list is said only once)
   }
 
   // The patient can change language at any point: by asking for one, or by answering in Tamil or Hindi script.
@@ -230,6 +286,9 @@ export function step(s, input) {
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done
     if (speech.intent === 'red_flag') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; return onFlag(speech); }
+    if (s.type === 'dose') { const q = tabletQuestion(input.text); if (q) return q; }
+    if (s.type === 'dose' && signals(input.text).which) return whichNow(); // "which tablet?" at "anything else?": help again
+    if (signals(input.text).hear) { add('canHear'); add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
     if (speech.intent === 'stop_calls') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
     const short = input.text.trim().split(/\s+/).length <= 2;
     // "இல்ல", "no", "bye", "சரி", "ok", "ம்ம்": nothing else. Anything longer may be a question or a correction.
@@ -263,7 +322,7 @@ export function step(s, input) {
       return listen('qa', 'qa', { label: 'question' });
     }
     if (s.type === 'doubt') { add('doubtOpen'); return listen('qa', 'doubt', { label: 'question', timeout: 15 }); }
-    add('doseAsk');
+    add('doseAsk'); s.asked = 1;
     return listen('dose', 'dose');
   }
 
@@ -302,6 +361,8 @@ export function step(s, input) {
   if (speech.intent === 'red_flag') return onFlag(speech);
   // "Stop calling me": honoured at once, in any phase. The clinic sees it and can turn calls back on.
   if (speech.intent === 'stop_calls') { s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
+  // On a dose call, "which tablet now?" gets this time's tablets, the others "not now", and waiting on the line.
+  if (s.type === 'dose' && ['dose', 'confirm', 'help'].includes(s.phase) && signals(input.text).which && !signals(input.text).otherTime) { const q = tabletQuestion(input.text); return q ?? whichNow(); } // "night-க்கு என்ன பண்ணனும்?" is about night, not now
   const info = s.infos < 3 ? infoRequest(input.text) : null;
   if (info) {
     s.infos++;
@@ -328,6 +389,11 @@ export function step(s, input) {
   // dose. Replies the rules settle before the LLM: a family member, a double dose, tablets run out, "later", "say again".
   if (s.type === 'dose' && ['dose', 'confirm', 'help'].includes(s.phase)) {
     const sig = signals(input.text);
+    if (sig.timeNow) { add('timeNow'); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask(); } // "what time is it?"
+    if (sig.hear && speech.intent !== 'taken' && speech.intent !== 'not_taken') { add('canHear'); return reask(); } // "can you hear me?": yes, then the question
+    if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; return waitOn(); }
+    { const q = !sig.double && !sig.ranOut ? tabletQuestion(input.text) : null; if (q) return q; }
+    if (sig.which && !sig.double && !sig.ranOut) return whichNow();
     if (sig.double) return doubleDose(input.text);
     if (sig.ranOut) return ranOut(input.text);
     if (sig.family && !s.p.proxy) {
@@ -344,16 +410,15 @@ export function step(s, input) {
       const missing = named.length ? named.slice(-1) : s.meds; // "white one I took, the yellow one I can't find": the last one named
       s.missing = missing; s.took = speech.intent === 'taken' || classify(input.text).hits.some(h => h.intent === 'taken') ? s.meds.filter(m => !missing.includes(m)) : [];
       for (const m of missing) add('describe', { med: m }); // by look: "மஞ்சள் கலர், முட்டை வடிவ மாத்திரை"
-      add('helpWait');
-      return listen('help', 'yesno', { timeout: 45, label: 'finding it' });
+      return waitOn('finding it');
     }
-    if (sig.repeat && speech.intent !== 'taken') { if (++s.repeats <= 2) return reask(); }
+    if (sig.repeat && speech.intent !== 'taken') { if (++s.repeats <= 2) { s.asked = 0; return reask(); } } // didn't hear it: the full question again
     if (sig.later && speech.intent !== 'taken') { s.offered = true; return notTaken(); } // out of the house: no "take it now"
   }
   if (s.phase === 'help') {
     // "ஆமா" / "சரி" to "can you take them now?" agrees to take them; "போட்டுட்டேன்" says it is done.
     const agreeOnly = input.text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').trim().split(/\s+/).every(w => YES_WORDS.includes(w) || isBackchannel(w));
-    if (agreeOnly && !s.waiting) { s.waiting = true; add('helpWait'); return listen('help', 'yesno', { timeout: 45, label: 'taking it now' }); }
+    if (agreeOnly && !s.waiting) { s.waiting = true; return waitOn(); }
     if (speech.intent === 'taken') return taken();
     // A plain "no" books the call-back. Anything longer may say why ("both are white, there's no yellow": a substitute
     // or a missing strip), which the doctor must hear: the LLM reads it.
@@ -388,7 +453,7 @@ export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : s.type === 'answer' ? ['greet', s.answer?.report ? 'reportSays' : 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
-    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose'];
+    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose', 'nowTablets', 'doseAskAgain', 'canHear', 'scheduleAll', 'nowTabletsShort', 'isItThis', 'helpWaitShort', 'thisCall', 'timeNow', 'nextCall'];
   const lines = keys.map(k => lineFor(s, k));
   if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });
   if (s.type === 'explain') {

@@ -48,7 +48,30 @@ async function withKeys(id, env, fn) {
 
 // ---------- text-to-speech ----------
 
+// Cartesia Sonic: the call voice (first audio ~0.1 s, one voice for Tamil, Hindi and English, reads code-mix).
+// CARTESIA_VOICE_ID picks the voice (default Anitha, "Warm Guide", a Tamil voice that also speaks Hindi and English; picked on 13 Dec).
+const CARTESIA = {
+  voice: process.env.CARTESIA_VOICE_ID || 'd4470f50-295e-4e11-82a2-158d45bf6abc',
+  model: process.env.CARTESIA_MODEL || 'sonic-3.5-2026-05-04',
+  version: process.env.CARTESIA_VERSION || '2026-03-01',
+};
+// slow: hearing mode (the patient is hard of hearing), 20% slower.
+const cartesiaBody = (text, lang, output_format, slow) => JSON.stringify({ model_id: CARTESIA.model, transcript: text, voice: { mode: 'id', id: CARTESIA.voice }, language: ['ta', 'hi', 'en'].includes(lang) ? lang : 'ta', output_format, ...(slow && { generation_config: { speed: 0.8 } }) });
+const cartesiaFetch = (key, text, lang, output_format, slow = false) => fetch('https://api.cartesia.ai/tts/bytes', {
+  method: 'POST',
+  headers: { 'X-API-Key': key, 'Cartesia-Version': CARTESIA.version, 'content-type': 'application/json' },
+  body: cartesiaBody(text, lang, output_format, slow),
+  signal: AbortSignal.timeout(15_000),
+});
 const TTS = [
+  {
+    id: 'cartesia', name: 'Cartesia Sonic', env: 'CARTESIA_API_KEY',
+    async synth(key, text, lang, format, slow) {
+      const r = await cartesiaFetch(key, text, lang, format === 'pcm' ? { container: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 } : { container: 'mp3', sample_rate: 44100, bit_rate: 128000 }, slow);
+      if (!r.ok) throw await failed('Cartesia TTS', r);
+      return Buffer.from(await r.arrayBuffer());
+    },
+  },
   {
     id: 'sarvam', name: 'Sarvam Bulbul', env: 'SARVAM_API_KEY',
     async synth(key, text, lang, format) {
@@ -78,7 +101,8 @@ const TTS = [
   },
 ];
 // ElevenLabs only by default (smoother and faster on calls); TTS_PROVIDERS=elevenlabs,sarvam adds Sarvam back as a backup.
-let TTS_ORDER = (process.env.TTS_PROVIDERS || 'elevenlabs').split(',').map(x => x.trim());
+// Cartesia first, ElevenLabs as the backup voice. TTS_PROVIDERS changes the order (sarvam can be added).
+let TTS_ORDER = (process.env.TTS_PROVIDERS || 'cartesia,elevenlabs').split(',').map(x => x.trim());
 const TTS_ALLOWED = [...TTS_ORDER];
 // The Settings screen's voice choice: it can put an allowed provider first, never one the server turned off.
 export const voiceProviders = () => Object.fromEntries(TTS.map(p => [p.id, TTS_ALLOWED.includes(p.id) && keysFor(p.env).length > 0]));
@@ -91,11 +115,11 @@ export const audioPath = id => (/^[0-9a-f]{24}$/.test(id) ? path.join(DIR, `${id
 
 const pending = new Map();
 // The voice and pace are part of the id, so changing voice never replays old audio.
-const cacheId = (text, lang, format) => createHash('sha256').update(`v5|${ELEVEN_SPEED}|${format}|${lang}|${TTS_ORDER[0]}|${ELEVEN_VOICE[lang]}|${SARVAM_SPEAKER[lang]}|${SARVAM_PACE}|${text}`).digest('hex').slice(0, 24);
+const cacheId = (text, lang, format, slow = false) => createHash('sha256').update(`v6|${slow ? 'slow|' : ''}${CARTESIA.voice}|${CARTESIA.model}|${ELEVEN_SPEED}|${format}|${lang}|${TTS_ORDER[0]}|${ELEVEN_VOICE[lang]}|${SARVAM_SPEAKER[lang]}|${SARVAM_PACE}|${text}`).digest('hex').slice(0, 24);
 
-async function synthesize(text, lang, format) {
+async function synthesize(text, lang, format, slow = false) {
   if (!LANG[lang] || lang === 'auto') throw new Error(`unsupported language ${lang}`);
-  const id = cacheId(text, lang, format), file = path.join(DIR, `${id}.${format}`);
+  const id = cacheId(text, lang, format, slow), file = path.join(DIR, `${id}.${format}`);
   try { await access(file); return { id, file }; } catch { /* not cached yet */ }
   if (!pending.has(id)) {
     pending.set(id, (async () => {
@@ -103,7 +127,7 @@ async function synthesize(text, lang, format) {
       const usable = ttsProviders(), live = usable.filter(p => !isDown(p.id));
       for (const p of live.length ? live : usable) {
         try {
-          const audio = await withKeys(p.id, p.env, key => p.synth(key, text, lang, format));
+          const audio = await withKeys(p.id, p.env, key => p.synth(key, text, lang, format, slow));
           if (!audio.length) throw new Error(`${p.name}: empty audio`);
           await mkdir(DIR, { recursive: true });
           await writeFile(file, audio);
@@ -128,10 +152,10 @@ export async function speak(text, lang, only) {
 
 // 16 kHz 16-bit mono PCM for a streamed phone call.
 const pcmMemo = new Map(); // small in-memory copy of recent lines: a streamed call reads the same lines again and again
-export async function ttsPcm(text, lang) {
-  const id = cacheId(text, lang, 'pcm');
+export async function ttsPcm(text, lang, slow = false) {
+  const id = cacheId(text, lang, 'pcm', slow);
   if (pcmMemo.has(id)) return pcmMemo.get(id);
-  const pcm = await readFile((await synthesize(text, lang, 'pcm')).file);
+  const pcm = await readFile((await synthesize(text, lang, 'pcm', slow)).file);
   if (pcmMemo.size > 300) pcmMemo.delete(pcmMemo.keys().next().value);
   pcmMemo.set(id, pcm);
   return pcm;
@@ -142,6 +166,18 @@ export async function ttsPcm(text, lang) {
 // ElevenLabs streams; Sarvam's REST answer arrives whole (one chunk). A provider is only abandoned
 // for the next one before its first byte: a voice never changes in the middle of a sentence.
 const STREAM_TTS = {
+  // Cartesia streams raw 16 kHz PCM as it is made (first bytes in ~90-180 ms on test calls).
+  cartesia: async function* (key, text, lang, slow) {
+    const r = await cartesiaFetch(key, text, lang, { container: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 }, slow);
+    if (!r.ok) throw await failed('Cartesia TTS', r);
+    let odd = null;
+    for await (const c of r.body) {
+      let b = Buffer.from(c);
+      if (odd) { b = Buffer.concat([odd, b]); odd = null; }
+      if (b.length % 2) { odd = b.subarray(b.length - 1); b = b.subarray(0, b.length - 1); }
+      if (b.length) yield b;
+    }
+  },
   // Sarvam's streaming socket: first audio ~0.4 s after the text is sent (the REST call returns the whole clip in ~1.5-3 s,
   // which left gaps between sentences on a real call).
   sarvam: async function* (key, text, lang) {
@@ -191,8 +227,8 @@ const STREAM_TTS = {
     }
   },
 };
-export async function* ttsStream(text, lang) {
-  const id = cacheId(text, lang, 'pcm');
+export async function* ttsStream(text, lang, slow = false) {
+  const id = cacheId(text, lang, 'pcm', slow);
   if (pcmMemo.has(id)) { yield pcmMemo.get(id); return; }
   try { const pcm = await readFile(path.join(DIR, `${id}.pcm`)); pcmMemo.set(id, pcm); yield pcm; return; } catch { /* not cached */ }
   const errors = [], usable = ttsProviders(), live = usable.filter(p => !isDown(p.id));
@@ -202,7 +238,7 @@ export async function* ttsStream(text, lang) {
     for (const key of keys.order()) {
       const got = [];
       try {
-        for await (const chunk of STREAM_TTS[p.id](key, text, lang)) { got.push(chunk); yield chunk; }
+        for await (const chunk of STREAM_TTS[p.id](key, text, lang, slow)) { got.push(chunk); yield chunk; }
         keys.ok(key);
         const pcm = Buffer.concat(got);
         if (pcm.length) { pcmMemo.set(id, pcm); mkdir(DIR, { recursive: true }).then(() => writeFile(path.join(DIR, `${id}.pcm`), pcm)).catch(() => {}); }
@@ -220,8 +256,8 @@ export async function* ttsStream(text, lang) {
 }
 
 // Generate several lines, five at a time (Sarvam allows 60 requests a minute). Failures are left for the call to retry.
-export async function prewarm(texts, lang, format = 'mp3') {
-  const make = format === 'pcm' ? t => ttsPcm(t, lang) : t => tts(t, lang);
+export async function prewarm(texts, lang, format = 'mp3', slow = false) {
+  const make = format === 'pcm' ? t => ttsPcm(t, lang, slow) : t => tts(t, lang);
   for (let i = 0; i < texts.length; i += 5) await Promise.all(texts.slice(i, i + 5).map(t => make(t).catch(e => console.warn(e.message))));
 }
 

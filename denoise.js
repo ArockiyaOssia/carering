@@ -16,9 +16,28 @@ import { fileURLToPath } from 'node:url';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'models');
 const MODEL = process.env.AIC_MODEL || 'quail-vf-2.3-l-16khz';
-const GATE_DB = Number(process.env.NOISE_GATE_DB) || 10;   // pass audio within this many dB of the caller's level
-const START_DB = Number(process.env.NOISE_GATE_START_DB) || -38; // before the caller's level is known
 const HOLD_MS = 400, PRE_MS = 200, FRAME_MS = 20;
+
+// Tunable from Settings (saved in the database) or env; read when each call starts.
+//   strength  Quail enhancement level 0..1 (SDK default 0.8). On a real call, 1.0 took noise-only stretches
+//             from -49/-43 dB down to -71/-67 (0.8, the old setting: -63/-71) with the voice unchanged.
+//   gateDb    the gate passes audio within this many dB of the caller's own speaking level.
+//   startDb   the gate's bar before the caller's level is known (the first words of the call).
+//   gate      false turns the near-talker gate off (Quail only).
+const num = (v, lo, hi, d) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Math.min(hi, Math.max(lo, Number(v))) : d);
+const DEFAULTS = () => ({
+  strength: num(process.env.NOISE_STRENGTH, 0, 1, 1),
+  gateDb: num(process.env.NOISE_GATE_DB, 4, 30, 10),
+  startDb: num(process.env.NOISE_GATE_START_DB, -60, -20, -38),
+  gate: process.env.NOISE_GATE !== 'off',
+});
+let tuning = DEFAULTS();
+export const noiseTuning = () => ({ ...tuning });
+export function setNoiseTuning(t = {}) {
+  const d = DEFAULTS();
+  tuning = { strength: num(t.strength, 0, 1, d.strength), gateDb: num(t.gateDb, 4, 30, d.gateDb), startDb: num(t.startDb, -60, -20, d.startDb), gate: t.gate == null ? d.gate : Boolean(t.gate) };
+  return noiseTuning();
+}
 
 let sdk = null, model = null, loading = null;
 export const denoiseWanted = () => Boolean(process.env.AIC_SDK_LICENSE) && process.env.NOISE_FILTER !== 'off';
@@ -41,14 +60,18 @@ const dbOf = f => { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[
 // One per call: clean(frame) takes 20 ms of 16 kHz 16-bit PCM and returns what speech-to-text should hear.
 export function makeCleaner() {
   if (!denoiseWanted()) return null; // off: the call hears the raw line, as before
+  const { strength, gateDb: GATE_DB, startDb: START_DB, gate } = tuning;
   let proc = null;
   if (model) {
-    try { proc = new sdk.Processor(model, process.env.AIC_SDK_LICENSE); proc.initialize(16000, 320); } catch (e) { console.warn(`noise filter: ${e.message}`); proc = null; }
+    try {
+      proc = new sdk.Processor(model, process.env.AIC_SDK_LICENSE); proc.initialize(16000, 320);
+      proc.getContext().setParameter(sdk.ProcessorParameter.EnhancementLevel, strength);
+    } catch (e) { console.warn(`noise filter: ${e.message}`); proc = null; }
   }
   const delayMs = proc ? Math.round(proc.getContext().getAudioDelay() / 16) : 0;
   let caller = null, open = 0, pre = [];
   return {
-    on: Boolean(proc), delayMs,
+    on: Boolean(proc), delayMs, tuning: { strength, gateDb: GATE_DB, startDb: START_DB, gate },
     get callerDb() { return caller; },
     // The caller's own speech (a turn the call accepted): their level is learned from it.
     learn(levelDb) { if (Number.isFinite(levelDb)) caller = caller == null ? levelDb : 0.8 * caller + 0.2 * levelDb; },
@@ -57,7 +80,7 @@ export function makeCleaner() {
       for (let i = 0; i < f.length; i++) f[i] = buf.readInt16LE(i * 2) / 32768;
       if (proc) proc.process(f);
       const level = dbOf(f), bar = caller == null ? START_DB : Math.max(START_DB - 6, caller - GATE_DB);
-      if (level > bar) open = HOLD_MS / FRAME_MS; else if (open > 0) open--;
+      if (!gate || level > bar) open = HOLD_MS / FRAME_MS; else if (open > 0) open--;
       const out = Buffer.alloc(buf.length);
       for (let i = 0; i < f.length; i++) out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767))), i * 2);
       if (!open) { pre.push(out); if (pre.length > PRE_MS / FRAME_MS) pre.shift(); return { audio: Buffer.alloc(buf.length), level, passed: false }; }

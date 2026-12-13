@@ -189,4 +189,24 @@ plivoReply = { down: true };
 await assert.rejects(placeCall(BASE, { p, type: 'dose', slot: 'morning' }, () => {}), /fetch failed/);
 assert.equal(liveCalls().length, before);
 
+// Twilio voice: a webhook that does not verify is refused, even with our AccountSid in it (the AccountSid is no secret).
+{
+  const { signatureOk } = await import('./phone.js');
+  for (const k of ['PLIVO_AUTH_ID', 'PLIVO_AUTH_TOKEN', 'PLIVO_FROM']) delete process.env[k];
+  Object.assign(process.env, { TWILIO_ACCOUNT_SID: 'ACtest', TWILIO_AUTH_TOKEN: 'tw-token', TWILIO_FROM: '+15005550006' });
+  plivoReply = { status: 201, body: {} };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (String(url).startsWith('https://api.twilio.com/') ? (calls.push({ url: String(url), init }), Response.json({ sid: 'CA1' }, { status: 201 })) : realFetch(url, init));
+  await placeCall(BASE, { p, type: 'dose', slot: 'morning' }, () => {});
+  const tw = calls.filter(c => c.url.startsWith('https://api.twilio.com/')).at(-1);
+  const id = new URL(tw.init.body.get('Url')).searchParams.get('id'), url = `/twilio/voice?id=${id}`;
+  const params = { AccountSid: 'ACtest', CallSid: 'CA1', CallStatus: 'in-progress' };
+  const raw = new URLSearchParams(params).toString();
+  assert.deepEqual((await webhook('voice', id, url, raw, { 'x-twilio-signature': 'forged' })).slice(0, 2), [403, 'text/plain'], 'forged: refused');
+  const good = createHmac('sha1', 'tw-token').update(`${BASE}${url}${Object.keys(params).sort().map(k => k + params[k]).join('')}`).digest('base64');
+  assert.ok(signatureOk(`${BASE}${url}`, params, good, 'tw-token'));
+  assert.notEqual((await webhook('voice', id, url, raw, { 'x-twilio-signature': good }))[0], 403, 'signed by Twilio: accepted');
+  globalThis.fetch = realFetch;
+}
+
 console.log('plivo checks passed');
