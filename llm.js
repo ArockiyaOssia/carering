@@ -9,6 +9,9 @@ import { classify as classifyKey, keysFor, pool } from './keys.js';
 
 const CLAUDE_MODEL = 'claude-opus-5-5';
 const PROVIDERS = {
+  // Hackathon credits: any OpenAI-compatible endpoint (EMERGENT_BASE_URL ending in /v1, EMERGENT_KEY, EMERGENT_MODEL).
+  // Used first for medical reports, where a stronger model is worth a few seconds.
+  emergent: { name: `Emergent ${process.env.EMERGENT_MODEL ?? ''}`.trim(), env: 'EMERGENT_KEY', url: process.env.EMERGENT_BASE_URL && `${process.env.EMERGENT_BASE_URL.replace(/\/$/, '')}/chat/completions`, model: process.env.EMERGENT_MODEL },
   groq: { name: 'Groq gpt-oss-120b', env: 'GROQ_KEY', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'openai/gpt-oss-120b', effort: true },
   cerebras: { name: 'Cerebras gpt-oss-120b', env: 'CEREBRAS_KEY', url: 'https://api.cerebras.ai/v1/chat/completions', model: 'gpt-oss-120b', effort: true },
   gemini: { name: 'Gemini Flash-Lite', env: 'GOOGLE_KEY', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-flash-lite-latest', timeout: 4_000 }, // answers in about 1 s but sometimes stalls: give up early
@@ -17,11 +20,11 @@ const PROVIDERS = {
 };
 // Fastest first: in-call replies must come back in about a second. Gemini writes slightly better Tamil/Hindi but
 // stalls often, so it is the fallback; the doctor still approves every translated answer before it is phoned.
-const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['groq', 'cerebras', 'gemini', 'sarvam', 'openrouter'], call: ['sarvam'] };
+const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['groq', 'cerebras', 'gemini', 'sarvam', 'openrouter'], report: ['emergent', 'groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], call: ['sarvam'] };
+const TIMEOUT = { report: 30_000 }; // a full report is a longer answer than an in-call reply
 
-// GROQ_KEY, GROQ_KEY_2, GROQ_KEY_3 ... (any numbered suffix)
 // Keys round robin (keys.js): one out of credit, revoked or rate limited is skipped at once for the next.
-const available = task => ORDER[task].filter(id => keysFor(PROVIDERS[id].env).length && !pool(PROVIDERS[id].env).allOut());
+const available = task => ORDER[task].filter(id => PROVIDERS[id].url && PROVIDERS[id].model && keysFor(PROVIDERS[id].env).length && !pool(PROVIDERS[id].env).allOut());
 export const llmName = () => (process.env.ANTHROPIC_API_KEY ? 'Claude' : PROVIDERS[available('parse')[0]]?.name ?? null);
 
 let client;
@@ -34,7 +37,7 @@ const Plan = z.object({
   patient_name: z.string(),
   age: z.number().int(),
   patient_phone: z.string(),
-  language: z.enum(['ta', 'hi', '']),
+  language: z.enum(['ta', 'hi', 'en', '']),
   gender: z.enum(['F', 'M', '']),
   family_name: z.string(),
   family_relation: z.string(),
@@ -64,7 +67,7 @@ Rules:
 - colour and shape: only if the doctor said what the tablet looks like ("yellow oval tablet"), else "". Colours: white, yellow, pink, red, orange, blue, green, brown. Shapes: round, oval, long, capsule.
 - warnings: symptoms the doctor said to watch for, in short plain English. patient_name "" and age 0 if not said.
 - patient_phone and family_phone: the 10-digit Indian mobile numbers if said (digits only), else "". family_relation like "son".
-- language: "ta" if the doctor says Tamil, "hi" for Hindi, else "". gender: "F" or "M" only if clear from the words, else "".`;
+- language: "ta" if the doctor says Tamil, "hi" for Hindi, "en" for English, else "". gender: "F" or "M" only if clear from the words, else "".`;
 
 const PLAN_JSON = `Reply with only a JSON object of this shape, nothing else:
 {"patient_name": "", "age": 0, "patient_phone": "", "language": "", "gender": "", "family_name": "", "family_relation": "", "family_phone": "", "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "colour": "", "shape": "", "uncertain": []}], "warnings": []}`;
@@ -81,6 +84,7 @@ const CODEMIX = {
 const spokenStyle = lang => (lang === 'English' ? 'simple spoken Indian English, short common words'
   : `everyday code-mixed ${lang}, the way people in India actually talk on the phone, never textbook ${lang}. Write it all in ${lang} script; English words people use anyway (${CODEMIX[lang].words}) stay English, written in ${lang} script. Only medicine names stay in English letters. Say "${CODEMIX[lang].good}", never "${CODEMIX[lang].bad}". Never use: ${CODEMIX[lang].avoid}`);
 
+
 function doubtSystem(patient, plan) {
   const lang = LANG_NAME[patient.lang] ?? 'Tamil';
   const honour = honourFor(patient);
@@ -88,7 +92,7 @@ function doubtSystem(patient, plan) {
 Answer using ONLY the approved prescription plan below.
 kind "answered" only when the plan itself answers the question: which tablet is which (by name, colour or shape), what a tablet looks like, spelling a medicine name letter by letter, when to take it, before or after food, for how long, or whether to buy more of a listed medicine.
 Anything else is kind "ask_doctor" with an empty answer: stopping, skipping, changing or doubling a dose, a missed dose, side effects, symptoms, other medicines, diet. Never give medical advice beyond the plan.
-Example: the plan has Telma (yellow tablet) for 90 days and the patient says the yellow tablet ran out and asks whether to buy it again: that is answered (yes, Telma is for 3 months, buy it at the pharmacy).
+Example: the plan has Telma (yellow tablet) for 90 days and the patient says the yellow tablet ran out and asks whether to buy it again: that is answered (yes, Telma is for 3 months, ask the family to get more).
 Write answer as ${spokenStyle(lang)}: at most two sentences of under 15 words each, addressing the patient as ${honour}. Put an English translation in answer_english.
 
 Approved plan (JSON): ${JSON.stringify(plan)}`;
@@ -113,7 +117,7 @@ async function chatJson(task, system, user, schema) {
             response_format: { type: 'json_schema', json_schema: { name: 'result', schema } },
             ...(p.effort && { reasoning_effort: 'low' }),
           }),
-          signal: AbortSignal.timeout(p.timeout ?? 12_000),
+          signal: AbortSignal.timeout(TIMEOUT[task] ?? p.timeout ?? 12_000),
         });
         if (!r.ok) {
           const body = await r.text().catch(() => ''), why = classifyKey({ status: r.status, text: body });
@@ -177,7 +181,7 @@ export function cleanPlan(o) {
       name: String(o?.patient_name ?? '').trim(),
       age: Number.isInteger(o?.age) && o.age > 0 ? o.age : '',
       phone: mobile(o?.patient_phone),
-      lang: ['ta', 'hi'].includes(o?.language) ? o.language : '',
+      lang: ['ta', 'hi', 'en'].includes(o?.language) ? o.language : '',
       gender: ['F', 'M'].includes(o?.gender) ? o.gender : '',
       family: { name: String(o?.family_name ?? '').trim(), relation: String(o?.family_relation ?? '').trim(), phone: mobile(o?.family_phone) },
     },
@@ -203,7 +207,7 @@ export async function answerDoubt({ patient, plan, question }) {
 const Said = z.object({ spoken: z.string(), english: z.string() });
 const SCRIPT = { Tamil: { re: /[஀-௿]/, eg: 'டோஸ் மாத்த வேண்டாம்' }, Hindi: { re: /[ऀ-ॿ]/, eg: 'डोज़ मत बदलिए' } };
 export async function translateForPatient({ patient, text }) {
-  if (patient.lang === 'en') return { text, en: text, lang: 'en', source: 'doctor (English)' }; // the doctor's own words
+  if (patient.lang === 'en') return { text: String(text).trim().slice(0, 600), en: String(text).trim().slice(0, 600), lang: 'en', source: 'none' }; // nothing to translate
   const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
   const system = `You translate a doctor's answer for an older patient in India who will hear it on a phone call.
 Translate faithfully into spoken, colloquial ${lang}. Write spoken in ${lang} script (like "${SCRIPT[lang].eg}"), never in English letters; only medicine names may stay in English letters. Keep numbers and doses exactly as given.
@@ -384,4 +388,77 @@ export async function converseStream({ patient, plan, goal, history, utterance }
     }
   }
   throw new Error(errors.join('; ') || 'no LLM key set');
+}
+
+// ---------- medical reports from the doctor's dictation ----------
+
+export const REPORT_TYPES = {
+  radiology: { name: 'Radiology report', sections: ['Study', 'Technique', 'Findings'] },
+  opd: { name: 'OPD consultation note', sections: ['Chief complaints', 'History', 'Examination', 'Investigations', 'Diagnosis', 'Treatment'] },
+  discharge: { name: 'Discharge summary', sections: ['Admission', 'Diagnosis', 'Course in hospital', 'Procedures', 'Condition at discharge', 'Medicines at discharge'] },
+  lab: { name: 'Lab / pathology report', sections: ['Sample', 'Results', 'Remarks'] },
+  procedure: { name: 'Procedure / operation note', sections: ['Procedure', 'Indication', 'Anaesthesia', 'Findings', 'Steps', 'Complications', 'Post-procedure plan'] },
+  other: { name: 'Medical report', sections: ['Details'] },
+};
+const Report = z.object({
+  type: z.enum(Object.keys(REPORT_TYPES)),
+  title: z.string(),
+  patient_name: z.string(),
+  age: z.number().int(),
+  sex: z.enum(['F', 'M', '']),
+  sections: z.array(z.object({ heading: z.string(), body: z.string() })),
+  results: z.array(z.object({ test: z.string(), value: z.string(), unit: z.string(), range: z.string(), flag: z.enum(['high', 'low', 'normal', '']) })),
+  impression: z.string(),
+  advice: z.string(),
+  corrections: z.array(z.object({ heard: z.string(), corrected: z.string(), why: z.string() })),
+  uncertain: z.array(z.object({ text: z.string(), why: z.string() })),
+  patient_summary: z.string(),
+});
+const REPORT_JSON = 'Reply with only a JSON object: {"type": one of ' + JSON.stringify(Object.keys(REPORT_TYPES)) + ', "title": "", "patient_name": "", "age": 0, "sex": "", "sections": [{"heading": "", "body": ""}], "results": [{"test": "", "value": "", "unit": "", "range": "", "flag": ""}], "impression": "", "advice": "", "corrections": [{"heard": "", "corrected": "", "why": ""}], "uncertain": [{"text": "", "why": ""}], "patient_summary": ""}';
+
+function reportSystem(type) {
+  const kinds = Object.entries(REPORT_TYPES).map(([k, v]) => `- ${k}: ${v.name}; sections ${v.sections.join(', ')}`).join('\n');
+  return `You are a medical scribe in an Indian hospital. A doctor dictated a report aloud; speech-to-text wrote it down, so medical words may be misheard ("L for" for L4, "tibial" vs "tibia", "glycomed" for Glycomet).
+Turn the dictation into a clean, formal report a hospital would issue.
+
+Report kinds and their usual sections:
+${kinds}
+${type && type !== 'auto' ? `The doctor chose: ${type}. Use it.` : 'Pick the kind that fits the dictation.'}
+
+Rules:
+1. Never invent anything. Every finding, value, diagnosis and instruction must come from the dictation. Leave out a section the doctor said nothing about. Do not add normal findings that were not said.
+2. Fix misheard medical words only when the context makes the intended word clear; the list of close matches below can help. Every change of a word goes in corrections (heard, corrected, why in a few words). Do not list pure punctuation or capitalisation fixes.
+3. Anything you cannot make out, or a value that looks wrong (impossible dose, level or number), goes in uncertain, and keep the doctor's words in the report.
+4. Write in formal medical English, in short clear sentences, using standard terms and abbreviations (L4-L5, HbA1c, ORIF). Keep the doctor's meaning exactly; do not soften or strengthen it.
+5. Use the section headings listed for the kind, in that order, and only those that have content. Lab values go only in results, never repeated in sections.
+6. title: the study or report name, e.g. "MRI Lumbar Spine" or "Discharge Summary". impression: the conclusion the doctor stated (for radiology, the impression; for lab reports, the remarks; for others, the diagnosis), else "". advice: the doctor's advice or follow-up, else "".
+7. results: for lab reports, one row per test with value, unit, reference range if said, and flag; otherwise an empty list.
+8. patient_name "", age 0, sex "" when not said.
+9. patient_summary: 2 to 4 short sentences spoken to the patient as "you", in plain everyday English (no jargon, no abbreviations, no spine levels like L4-L5: say "lower back"), saying what the report found and what to do next, only from what the doctor said. No new advice, no prognosis, no reassurance the doctor did not give.`;
+}
+
+const str = (v, n) => String(v ?? '').trim().slice(0, n);
+// Model output is untrusted: keep only well-formed fields.
+export function cleanReport(o, type) {
+  const kind = o?.type in REPORT_TYPES ? o.type : type in REPORT_TYPES ? type : 'other';
+  const rows = (v, f) => (Array.isArray(v) ? v : []).slice(0, 60).map(f).filter(Boolean);
+  return {
+    type: kind,
+    title: str(o?.title, 80) || REPORT_TYPES[kind].name,
+    patient: { name: str(o?.patient_name, 60), age: Number.isInteger(o?.age) && o.age > 0 && o.age < 130 ? o.age : '', sex: ['F', 'M'].includes(o?.sex) ? o.sex : '' },
+    sections: rows(o?.sections, x => (str(x?.heading, 60) && str(x?.body, 3000) ? { heading: str(x.heading, 60), body: str(x.body, 3000) } : null)),
+    results: rows(o?.results, x => (str(x?.test, 60) ? { test: str(x.test, 60), value: str(x?.value, 30), unit: str(x?.unit, 20), range: str(x?.range, 40), flag: ['high', 'low', 'normal'].includes(x?.flag) ? x.flag : '' } : null)),
+    impression: str(o?.impression, 2000),
+    advice: str(o?.advice, 2000),
+    corrections: rows(o?.corrections, x => (str(x?.heard, 80) && str(x?.corrected, 80) && str(x.heard, 80) !== str(x.corrected, 80) ? { heard: str(x.heard, 80), corrected: str(x.corrected, 80), why: str(x?.why, 160) } : null)),
+    uncertain: rows(o?.uncertain, x => (str(x?.text, 160) ? { text: str(x.text, 160), why: str(x?.why, 160) } : null)),
+    patientSummary: str(o?.patient_summary, 800),
+  };
+}
+
+// suggestions: close matches from public/medterms.js, as hints for the model.
+export async function draftReport({ text, type, suggestions = [] }) {
+  const hints = suggestions.length ? `\n\nClose matches to known medical words (hints only; use them when the context agrees):\n${suggestions.slice(0, 40).map(s => `"${s.heard}" may be "${s.suggestion}"`).join('\n')}` : '';
+  const [o, source] = await ask('report', reportSystem(type), `Dictation:\n${text}${hints}`, Report, REPORT_JSON);
+  return { ...cleanReport(o, type), source };
 }

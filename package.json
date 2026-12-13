@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env --dns-result-order=ipv4first server.js",
-    "test": "node test.js && node test-voice.js",
+    "test": "node test.js && node test-plivo.js && node test-voice.js && node test-reports.js",
     "smoke": "node --env-file-if-exists=.env smoke.js"
   },
   "dependencies": {

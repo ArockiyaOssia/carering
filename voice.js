@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { pcmToWav, wavToPcm } from './audio.js';
 import { classify as classifyKey, keysFor, pool, withPool } from './keys.js';
 
-const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts');
+const DIR = process.env.CARERING_TTS_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts'); // tests use a scratch folder
 const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN', auto: 'unknown' };
 // bulbul:v3 voice (SARVAM_SPEAKER) and the speaking pace.
 // One voice for every language: a call can switch Tamil <-> English midway, and a different voice would sound
@@ -78,7 +78,12 @@ const TTS = [
   },
 ];
 // ElevenLabs only by default (smoother and faster on calls); TTS_PROVIDERS=elevenlabs,sarvam adds Sarvam back as a backup.
-const TTS_ORDER = (process.env.TTS_PROVIDERS || 'elevenlabs').split(',').map(x => x.trim());
+let TTS_ORDER = (process.env.TTS_PROVIDERS || 'elevenlabs').split(',').map(x => x.trim());
+const TTS_ALLOWED = [...TTS_ORDER];
+// The Settings screen's voice choice: it can put an allowed provider first, never one the server turned off.
+export const voiceProviders = () => Object.fromEntries(TTS.map(p => [p.id, TTS_ALLOWED.includes(p.id) && keysFor(p.env).length > 0]));
+export const voiceChoice = () => TTS_ORDER[0];
+export const setVoiceChoice = v => { if (TTS_ALLOWED.includes(v)) TTS_ORDER = [v, ...TTS_ALLOWED.filter(x => x !== v)]; };
 const ttsProviders = () => TTS_ORDER.map(id => TTS.find(p => p.id === id)).filter(p => p && keysFor(p.env).length);
 export const voiceReady = () => ttsProviders().length > 0;
 export const voiceName = () => ttsProviders().filter(p => !isDown(p.id)).map(p => p.name)[0] ?? ttsProviders()[0]?.name ?? null;
@@ -114,6 +119,12 @@ async function synthesize(text, lang, format) {
 
 // The id of an mp3 in the cache (served at /tts/<id>.mp3), generated if needed.
 export async function tts(text, lang) { return (await synthesize(text, lang, 'mp3')).id; }
+// The browser's /api/tts: { id, provider }. `only` (the Settings compare button) puts that provider first if allowed.
+export async function speak(text, lang, only) {
+  const was = TTS_ORDER;
+  if (only && TTS_ALLOWED.includes(only)) TTS_ORDER = [only, ...TTS_ALLOWED.filter(x => x !== only)];
+  try { return { id: await tts(text, lang), provider: TTS_ORDER[0] }; } finally { TTS_ORDER = was; }
+}
 
 // 16 kHz 16-bit mono PCM for a streamed phone call.
 const pcmMemo = new Map(); // small in-memory copy of recent lines: a streamed call reads the same lines again and again
@@ -222,11 +233,14 @@ const HALLUCINATION = /^(thank(s| you)( for watching)?|subscribe|(please )?like 
 const STT = [
   {
     id: 'sarvam', name: 'Sarvam Saaras', env: 'SARVAM_API_KEY',
-    async run(key, wav, lang) {
+    async run(key, wav, lang, hints, terms = []) {
       const form = new FormData();
       form.append('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav');
       form.append('model', 'saaras:v4');
       form.append('language_code', LANG[lang] ?? 'unknown');
+      if (lang !== 'en') form.append('mode', 'codemix'); // English words (tablet names, "night") stay in English letters
+      // Words to expect (the patient's tablets, or a dictation's medical terms): saaras:v4 takes up to 50.
+      if (terms.length) form.append('keyterms', JSON.stringify(terms.slice(0, 50).map(k => String(k).slice(0, 64))));
       const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': key }, body: form, signal: AbortSignal.timeout(10_000) });
       if (!r.ok) throw await failed('Sarvam STT', r);
       const j = await r.json();
@@ -235,11 +249,12 @@ const STT = [
   },
   {
     id: 'elevenlabs-stt', name: 'ElevenLabs Scribe', env: 'ELEVENLABS_API_KEY',
-    async run(key, wav, lang) {
+    async run(key, wav, lang, hints, terms = []) {
       const form = new FormData();
       form.append('file', new Blob([wav], { type: 'audio/wav' }), 'audio.wav');
       form.append('model_id', 'scribe_v2');
       if (['ta', 'hi', 'en'].includes(lang)) form.append('language_code', lang);
+      for (const k of terms.slice(0, 100)) form.append('keyterms', k); // rare words to expect, e.g. drug names
       form.append('tag_audio_events', 'false');
       const r = await fetch('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': key }, body: form, signal: AbortSignal.timeout(8_000) });
       if (!r.ok) throw await failed('ElevenLabs STT', r);
@@ -270,12 +285,15 @@ export const sttName = () => sttProviders().filter(p => !isDown(p.id)).map(p => 
 
 // Transcribe one short utterance (under 30 s). `audio` is a WAV file or, with { pcm: true }, raw 16 kHz PCM.
 // Returns { transcript, language, source }.
-export async function stt(audio, lang, { pcm = false, hints = '' } = {}) {
+// Also called as stt(audio, lang, 'audio/wav', { only, keyterms }) by the doctor's dictation (medical terms to expect).
+export async function stt(audio, lang, a3 = {}, a4 = {}) {
+  const opts = typeof a3 === 'string' ? a4 ?? {} : a3 ?? {};
+  const { pcm = false, only } = opts, terms = (opts.keyterms ?? []).filter(Boolean), hints = opts.hints ?? terms.join(', ');
   const wav = pcm ? pcmToWav(audio) : audio;
   const errors = [];
-  const usable = sttProviders(), live = usable.filter(p => !isDown(p.id));
+  const usable = sttProviders().filter(p => !only || p.id === only || p.id === `${only}-stt`), live = usable.filter(p => !isDown(p.id));
   for (const p of live.length ? live : usable) {
-    try { return { ...(await withKeys(p.id, p.env, key => p.run(key, wav, lang, hints))), source: p.name }; } catch (e) { errors.push(e.message); }
+    try { return { ...(await withKeys(p.id, p.env, key => p.run(key, wav, lang, hints, terms))), source: p.name, provider: p.id.replace(/-stt$/, '') }; } catch (e) { errors.push(e.message); }
   }
   throw new Error(`speech-to-text failed: ${errors.join('; ') || 'no key set'}`);
 }
