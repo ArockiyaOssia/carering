@@ -20,9 +20,9 @@ export async function render(el) {
     ${card('profile', 'You and your clinic', 'Shown on every prescription and report.', `<div class="form-grid">
       <label class="field s3">Name<input class="input" name="name" value="${esc(d.name ?? '')}"></label>
       <label class="field s3">Your mobile (morning summary, urgent alerts)<input class="input" name="doctorPhone" inputmode="numeric" maxlength="10" value="${esc(s.doctorPhone ?? '')}" placeholder="10 digits"></label>
+      <label class="field s3">Clinic name (said at the start of every call)<input class="input" name="clinic" value="${esc(d.clinic ?? '')}" placeholder="Dr. Meena clinic"></label>
       ${more ? `<label class="field s3">Qualification<input class="input" name="qualification" value="${esc(d.qualification ?? '')}"></label>
       <label class="field s3">Registration number<input class="input" name="regNo" value="${esc(d.regNo ?? '')}"></label>
-      <label class="field s3">Clinic<input class="input" name="clinic" value="${esc(d.clinic ?? '')}"></label>
       <label class="field s3">Address<input class="input" name="address" value="${esc(d.address ?? '')}"></label>` : ''}</div>`)}
 
     ${card('intro', 'Your voice on the first call', 'Patients pick up for a voice they know. Record 5 to 15 seconds, for example: "Vanakkam, I am Dr. Meena. My clinic will call you about your tablets. Please listen carefully."', `
@@ -58,7 +58,7 @@ export async function render(el) {
   const val = n => el.querySelector(`[name="${n}"]`)?.value.trim() ?? '';
   const mobile = n => val(n).replace(/\D/g, '').replace(/^91(?=\d{10}$)/, ''); // "+91 90000 00999" or "9000000999"
   const gather = id => ({
-    profile: () => ({ doctor: { ...d, name: val('name'), ...(more && { qualification: val('qualification'), regNo: val('regNo'), clinic: val('clinic'), address: val('address') }) }, doctorPhone: mobile('doctorPhone') }),
+    profile: () => ({ doctor: { ...d, name: val('name'), clinic: val('clinic'), ...(more && { qualification: val('qualification'), regNo: val('regNo'), address: val('address') }) }, doctorPhone: mobile('doctorPhone') }),
     calls: () => ({ defaults: { language: val('language'), callTimes: Object.fromEntries(SLOTS.map(t => [t, val(`t-${t}`)])) } }),
     voice: () => ({ voice: el.querySelector('[name=voiceChoice]:checked')?.value, noise: { strength: Number(val('nStrength')), gateDb: Number(val('nGateDb')), gate: el.querySelector('[name=nGate]').checked } }),
     instructions: () => ({ instructions: [...el.querySelectorAll('[data-instr]')].map(r => ({ id: r.dataset.instr, situation: r.querySelector('[data-k=situation]').value.trim(), says: r.querySelector('[data-k=says]').value.trim() })).filter(x => x.situation && x.says) }),

@@ -352,6 +352,18 @@ assert.ok(!store.summaryDue());
   assert.ok(/voicemail/.test(q.end) && q.effects.some(e => e.kind === 'retry') && !q.say.length);
   q = step(startCall({ type: 'dose', p: jeeva, slot: 'morning' }), sp('At the tone, please record your message.'));
   assert.ok(/voicemail/.test(q.end));
+  // The 14:45 real call: a question back and "I never said I took it" are never "taken"; a tablet's look is checked.
+  const lc = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(lc, { type: 'start' });
+  step(lc, sp('இல்லையே Meena, கொஞ்சம் சொல்றீங்களா?'));
+  q = step(lc, sp('round-ஆ வெள்ளை color-ல இருக்குயா தானே?'));
+  assert.ok(/white round tablet தான் Glycomet/.test(q.say[0].text) && lc.phase === 'help', 'a question back is answered, not taken');
+  q = step(lc, sp('yellow color-ல ஒன்னு round-ஆ இல்லாம கொஞ்சம் different-ஆ இருக்கே.'));
+  assert.match(q.say[0].text, /yellow oval tablet தான் Telma/);
+  q = step(lc, sp('நான் சொல்ல போட்டேன்னு சொல்லவில்லையே.'));
+  assert.ok(!q.end && lc.phase === 'help' && !q.say.some(l => /போட்டாச்சு/.test(l.text)), 'never said taken');
+  assert.equal(step(lc, { type: 'llm', intent: 'taken', reply: 'சரி' }).end, null, "the model's 'taken' for that line is ignored");
+  q = step(lc, sp('yellow tablet round-ஆ இருக்கு'));
+  assert.ok(/இப்போ எடுக்க வேண்டாம்/.test(q.say[0].text) && q.effects.some(e => e.kind === 'ticket'), 'a different shape: not now, the doctor hears');
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });

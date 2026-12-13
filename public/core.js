@@ -309,6 +309,9 @@ const SIGNALS = {
 };
 export function signals(text) { const t = norm(text); return Object.fromEntries(Object.entries(SIGNALS).map(([k, list]) => [k, any(t, list)])); }
 
+const SAID_NOT = /சொல்லவில்லை|சொல்லலை|சொல்லல|சொல்லவே இல்ல|சொல்லவே இல்லை|didn.?t say|did not say|never said|नहीं कहा|नहीं बोला/i;
+// A question back ("it's the white round one, right?") is never a yes, whatever words are in it.
+export const isQuestionBack = t => /[?？]\s*$|தானே|தானா|right\s*\?|isn.?t it|है ना|ना\s*\?/i.test(String(t ?? '').trim());
 export function classify(text) {
   let t = norm(text);
   const hits = [];
@@ -323,6 +326,8 @@ export function classify(text) {
   if (red) return { intent: 'red_flag', flag: red.flag, hits };
   if (hits.some(h => h.intent === 'stop_calls')) return { intent: 'stop_calls', hits };
   if (hits.some(h => h.intent === 'other_person')) return { intent: 'other_person', hits };
+  // "I never said I took it" (a real call: "நான் போட்டேன்னு சொல்லவில்லையே") is not a yes.
+  if (SAID_NOT.test(norm(text))) return { intent: 'not_taken', hits };
   const yes = hits.some(h => h.intent === 'taken');
   const no = hits.some(h => h.intent === 'not_taken');
   return { intent: yes && !no ? 'taken' : no && !yes ? 'not_taken' : 'unknown', hits };
@@ -446,7 +451,7 @@ const TA_FOOD = { after: 'after food', before: 'before food', any: '' };
 const HI_FOOD = { after: 'after food', before: 'before food', any: '' };
 const EN_FOOD = { after: 'after food', before: 'before food', any: '' };
 
-const taTimes = t => { const s = sortSlots(t); return s.length === 1 ? TA_ONLY[s[0]] : s.length === 3 ? 'காலை, மதியம், ராத்திரி மூணு வேளையும்' : s.map(x => TA_UM[x]).join(' '); };
+const taTimes = t => { const s = sortSlots(t); return s.length === 1 ? TA_ONLY[s[0]] : s.length === 3 ? 'morning, afternoon, night மூணு வேளையும்' : s.map(x => TA_UM[x]).join(' '); };
 const hiTimes = t => { const s = sortSlots(t).map(x => HI_SLOT[x]); return s.length === 1 ? `सिर्फ़ ${s[0]}` : `${s.slice(0, -1).join(', ')} और ${s.at(-1)}`; };
 const enTimes = t => { const s = sortSlots(t); return s.length === 1 ? `${s[0]} only` : s.join(' and '); };
 const durParts = days => !days ? null : days % 30 === 0 ? [days / 30, 'month'] : days % 7 === 0 ? [days / 7, 'week'] : [days, 'day'];
@@ -519,7 +524,7 @@ const TPL = {
   refill: c => [`ஆமா ${honour(c.p)}, ${c.med.name} ${taDur(c.med.days)} சாப்பிடணும். வீட்டுல சொல்லி வாங்கிக்கோங்க, நானும் சொல்லிடறேன்.`, `हाँ जी, ${c.med.name} ${hiDur(c.med.days)} लेनी है। घरवालों से मँगवा लीजिए, मैं भी उन्हें बता दूँगी।`, `Yes, ${c.med.name} is for ${enDur(c.med.days)}. Ask your family to get more; I will tell them too.`],
   offPlan: c => [`இதை ${c.doctor} கிட்ட கேட்டு சொல்றேன். அதுவரைக்கும் tablet-ஐ நிறுத்தாதீங்க.`, `यह मैं ${c.doctor} से पूछकर बताती हूँ। तब तक दवाई बंद मत कीजिए।`, `I'll ask ${c.doctor} and call you back. Until then, don't stop your tablets.`],
   bye: c => [`சரிங்க ${honour(c.p)}, thanks. வச்சிடறேன்.`, 'ठीक है जी, थैंक यू। रखती हूँ।', 'Thank you, goodbye.'],
-  describe: c => [`${c.med.name}: ${lookText('ta', c.med)}. ${taTimes(c.med.times)} சாப்பிடணும்.`, `${c.med.name}: ${lookText('hi', c.med)}। ${hiTimes(c.med.times)} लेनी है।`, `${c.med.name} is the ${lookText('en', c.med)}, taken ${enTimes(c.med.times)}.`],
+  describe: c => [`${c.med.name}-னா ${lookText('ta', c.med)}, ${taTimes(c.med.times)} எடுக்கணும்.`, `${c.med.name} मतलब ${lookText('hi', c.med)}, ${hiTimes(c.med.times)} लेनी है।`, `${c.med.name} is the ${lookText('en', c.med)}, taken ${enTimes(c.med.times)}.`],
   spell: c => [`${c.med.name} spelling: ${letters(c.med.name)}. அது ${lookText('ta', c.med)}.`, `${c.med.name} की स्पेलिंग: ${letters(c.med.name)}। यह ${lookText('hi', c.med)} है।`, `${c.med.name} is spelt ${letters(c.med.name)}. It is the ${lookText('en', c.med)}.`],
   checking: c => [`ஒரு minute ${honour(c.p)}, பார்க்கறேன்.`, 'एक मिनट जी, देखती हूँ।', 'One moment, let me check.'],
   // conversational explain call: one tablet at a time
@@ -544,6 +549,9 @@ const TPL = {
   canHear: c => [`ஆமா ${honour(c.p)}, நல்லா கேக்குது.`, `हाँ ${honour(c.p)}, अच्छे से सुनाई दे रहा है।`, 'Yes, I can hear you clearly.'],
   nowTabletsShort: c => [`${looks('ta', c.meds)} ${c.meds.length > 1 ? 'ரெண்டும்' : 'இது மட்டும்'} தான் ${honour(c.p)}.`, `बस ${looks('hi', c.meds)} ${honour(c.p)}।`, `Just the ${looks('en', c.meds)}.`],
   // A colour or name she checks ("white one?"): yes or no, from the prescription.
+  // "The yellow one is oval, different, right?": checked against the prescription.
+  looksRight: c => [`ஆமா ${honour(c.p)}, ${lookText('ta', c.med)} தான் ${c.med.name}. அது சரி தான்.`, `हाँ जी, ${lookText('hi', c.med)} ही ${c.med.name} है। वो सही है।`, `Yes, the ${lookText('en', c.med)} is ${c.med.name}. That's the right one.`],
+  looksWrong: c => [`${c.med.name} ${lookText('ta', c.med)}-ஆ இருக்கணும் ${honour(c.p)}. வேற மாதிரி இருந்தா அதை இப்போ எடுக்க வேண்டாம், doctor கிட்ட கேட்டு சொல்றேன்.`, `${c.med.name} ${lookText('hi', c.med)} होनी चाहिए जी। अलग दिखे तो अभी मत लीजिए, मैं doctor से पूछकर बताती हूँ।`, `${c.med.name} should be the ${lookText('en', c.med)}. If yours looks different, don't take it now; I'll check with the doctor.`],
   isItThis: c => [c.yes ? `ஆமா ${honour(c.p)}, ${looks('ta', [c.med])}.${c.rest?.length ? ` அதோட ${looks('ta', c.rest)}.` : ''}` : `இல்ல ${honour(c.p)}, இப்போ ${looks('ta', c.meds)}.`,
     c.yes ? `हाँ ${honour(c.p)}, ${looks('hi', [c.med])}।${c.rest?.length ? ` साथ में ${looks('hi', c.rest)}।` : ''}` : `नहीं ${honour(c.p)}, अभी ${looks('hi', c.meds)}।`,
     c.yes ? `Yes, the ${looks('en', [c.med])}.${c.rest?.length ? ` And the ${looks('en', c.rest)}.` : ''}` : `No, now it's the ${looks('en', c.meds)}.`],
