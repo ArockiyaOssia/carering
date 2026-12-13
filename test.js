@@ -58,11 +58,12 @@ assert.equal(classifyDoubt('Glycomet niruthalaama?', meds).kind, 'ask_doctor');
 assert.equal(classifyDoubt('pink maathirai eppo?', meds).med.name, 'Atorva');
 assert.equal(classifyDoubt('nenju vali', meds).kind, 'red_flag');
 
-// Every line renders in both languages.
+// Every line renders in all three languages, and English lines are spoken in English.
 const p = { name: 'Saroja', lang: 'ta', gender: 'F' };
-for (const lang of ['ta', 'hi']) for (const key of LINE_KEYS) {
+for (const lang of ['ta', 'hi', 'en']) for (const key of LINE_KEYS) {
   const l = line(lang, key, { p: { ...p, lang }, med: meds[0], meds, slot: 'morning', flag: 'giddy', warnings: plan.warnings });
   assert.ok(l.text && l.en && !/undefined/.test(l.text + l.en), `${lang}.${key}: ${l.text}`);
+  assert.doesNotMatch(l.text, /press|அழுத்து|दबा/i, `${lang}.${key} asks for a key press`);
 }
 // Whole conversations through the shared call engine.
 const saroja = { name: 'Saroja', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', plan: { medicines: meds, warnings: plan.warnings } };
@@ -75,9 +76,12 @@ let out = run(call, [sp('ம்ம் சா', 0.3), sp('எடுத்து�
 assert.deepEqual([out.end, out.effects], ['taken', [{ kind: 'dose', status: 'taken' }]]);
 call = dose();
 out = run(call, [sp('ம்ம்', 0.3), sp('சா', 0.3)]);
-assert.equal(out.listen.mode, 'keys'); // two unclear replies on a noisy line: keypad
-out = step(call, { type: 'key', key: '2' });
+assert.ok(out.listen.mode === 'voice' && call.phase === 'confirm' && out.say.at(-1).text.includes('ஆமா')); // two unclear replies: a plain yes/no, never "press 1"
+out = step(call, sp('இல்ல'));
 assert.ok(out.effects.some(e => e.kind === 'retry'));
+call = dose();
+out = run(call, [sp('ம்ம்', 0.3), sp('சா', 0.3), sp('ம்ம்', 0.3)]);
+assert.deepEqual([out.end, out.effects], ['unclear: logged for review', [{ kind: 'dose', status: 'unclear' }]]); // still unclear: logged, no loop
 call = dose();
 run(call, [sp('nenju vali illa')]);
 assert.equal(call.phase, 'flagConfirm'); // negated red flag: ask, don't alarm
@@ -89,9 +93,12 @@ assert.deepEqual(run(dose({ retry: true }), [sp('innum illa')]).effects, [{ kind
 // Explain call: language first, then one tablet at a time, then doubts.
 call = startCall({ type: 'explain', p: saroja });
 out = step(call, { type: 'start' });
-assert.deepEqual(out.say.map(l => l.lang), ['ta', 'hi']); // asks the language in both
-out = step(call, { type: 'key', key: '2' });
-assert.ok(call.p.lang === 'hi' && out.effects.some(e => e.kind === 'lang' && e.lang === 'hi'));
+assert.deepEqual(out.say.map(l => l.lang), ['en']); // opens in English and asks which language
+assert.ok(/English, Tamil or Hindi/.test(out.say[0].text) && out.listen.sttLang === 'auto');
+out = step(call, sp('Hello?')); // just picking up says nothing about the language: ask again
+assert.ok(call.phase === 'lang' && out.say[0].lang === 'en');
+out = step(call, sp('हिंदी में बोलिए'));
+assert.ok(call.p.lang === 'hi' && out.effects.some(e => e.kind === 'lang' && e.lang === 'hi') && out.listen.sttLang === 'hi');
 assert.equal(call.phase, 'med');
 out = step(call, sp('सुबह और रात')); // Glycomet: right
 assert.equal(call.i, 1);
@@ -103,6 +110,21 @@ out = step(call, sp('रात')); // Atorva: right, then warnings and "any doub
 assert.equal(call.phase, 'qa');
 out = step(call, sp('नहीं'));
 assert.deepEqual([out.end, out.effects[0]], ['understood every tablet', { kind: 'teach', status: 'passed' }]);
+
+// The patient picks English, then asks for Tamil mid-call; a Tamil reply in an English call switches too.
+call = startCall({ type: 'explain', p: saroja });
+step(call, { type: 'start' });
+out = step(call, sp('English please'));
+assert.ok(call.p.lang === 'en' && out.say[0].text === "Okay, I'll speak English." && !out.say.some(l => /^Hello/.test(l.text)) && out.say.at(-1).text.startsWith('When will you take'));
+assert.equal(out.listen.sttLang, 'auto'); // an English call listens for any language, so a switch can be heard
+out = step(call, sp('Tamil la pesunga'));
+assert.ok(call.p.lang === 'ta' && out.say[0].text.includes('தமிழ்') && out.say[1].text.includes('எப்போ சாப்பிடுவீங்க') && call.phase === 'med' && call.i === 0);
+call = startCall({ type: 'dose', p: { ...saroja, lang: 'en' }, slot: 'morning' });
+assert.ok(step(call, { type: 'start' }).say[0].text.startsWith("It's your morning tablet time"));
+out = step(call, sp('எடுத்துட்டேன்'));
+assert.ok(call.p.lang === 'ta' && out.end === 'taken' && out.say.at(-1).lang === 'ta');
+const { langChoice } = await import('./public/core.js');
+assert.deepEqual(['யாரு?', 'कौन?', 'Who is this?', 'hello', 'இங்கிலீஷ்ல பேசுங்க', 'இந்தியா'].map(t => langChoice(t)), ['ta', 'hi', 'en', '', 'en', 'ta']);
 
 // Free-form replies go to the LLM; the engine acts on its reading and asks its question again.
 const { drive } = await import('./public/flows.js');

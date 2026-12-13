@@ -190,7 +190,7 @@ export function initReports({ $, esc, note, post, when, cfg, state, mic, ensureM
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
       if (!said) {
-        $('#rSaid').innerHTML = `<div class="said" lang="${esc(j.said.lang)}">${esc(j.said.text)}${j.said.lang !== 'en' ? `<small>Back in English: ${esc(j.said.en)}</small>` : '<small>Translation unavailable: the call will speak English.</small>'}</div>`;
+        $('#rSaid').innerHTML = `<div class="said" lang="${esc(j.said.lang)}">${esc(j.said.text)}${j.said.lang !== 'en' ? `<small>Back in English: ${esc(j.said.en)}</small>` : j.said.source === 'none' ? '<small>The patient speaks English: no translation needed.</small>' : '<small>Translation unavailable: the call will speak English.</small>'}</div>`;
         b.dataset.said = JSON.stringify(j.said);
         b.textContent = 'Approve & call';
         note('#rCallNote', 'This is exactly what the patient will hear.');

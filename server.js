@@ -63,7 +63,7 @@ const publicBase = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_
 const MOBILE = /^[6-9]\d{9}$/;
 function checkPrescription(b) {
   const p = b?.patient ?? {}, meds = b?.plan?.medicines;
-  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
+  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !LANGS.includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
   const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
   return {
     name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',

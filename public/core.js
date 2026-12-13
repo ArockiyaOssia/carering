@@ -177,8 +177,8 @@ export function parsePrescription(input) {
   if (f) { patient.family = { relation: f[1].toLowerCase(), name: f[2] || '', phone: digits10(f[3]) }; text = text.replace(f[0], ' '); }
   const ph = text.match(PHONE_RE);
   if (ph) { patient.phone = digits10(ph[1]); text = text.replace(ph[0], ' '); }
-  const lg = text.match(/\b(tamil|hindi)\b/i);
-  if (lg) { patient.lang = lg[1].toLowerCase() === 'hindi' ? 'hi' : 'ta'; text = text.replace(lg[0], ' '); }
+  const lg = text.match(/\b(tamil|hindi|english)\b/i);
+  if (lg) { patient.lang = { hindi: 'hi', english: 'en' }[lg[1].toLowerCase()] ?? 'ta'; text = text.replace(lg[0], ' '); }
   const gd = text.match(/\b(male|female|man|woman|mr|mrs|ms)\b\.?/i);
   if (gd) { patient.gender = /^(male|man|mr)$/i.test(gd[1]) ? 'M' : 'F'; text = text.replace(gd[0], ' '); }
   text = text.replace(/\s+/g, ' ').replace(/^[\s,.;]+/, '');
@@ -402,7 +402,8 @@ function lookText(lang, m) { // "white round tablet" in the patient's language
 const medEn = m =>`${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
 
 const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'ஐயா' : 'அம்மா');
-const honourEn = p => (p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'ayya' : 'amma');
+const honourEn = p => (p.lang === 'en' ? '' : p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'ayya' : 'amma');
+export const LANG_EN = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
 const names = meds => meds.map(m => m.name).join(', ');
 
 const TA_FLAG = { giddy: 'தலை சுத்துதா?', chest: 'நெஞ்சு வலிக்குதா?', breath: 'மூச்சு வாங்குதா?', swelling: 'கால் வீங்கியிருக்கா?', faint: 'மயக்கமா இருக்கா?', other: 'உடம்பு சரியில்லையா?' };
@@ -411,7 +412,7 @@ const EN_FLAG = { giddy: 'Are you feeling giddy?', chest: 'Do you have chest pai
 
 // Each key: [Tamil, Hindi, English gloss]. ctx = { p, doctor, med, meds, slot, flag, warnings }.
 const TPL = {
-  greet: c => [`வணக்கம் ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன்.`, `नमस्ते ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ।`, `Hello ${c.p.name} ${honourEn(c.p)}, I'm calling from ${c.doctor}'s clinic.`],
+  greet: c => [`வணக்கம் ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன்.`, `नमस्ते ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ।`, `Hello ${[c.p.name, honourEn(c.p)].filter(Boolean).join(' ')}, I'm calling from ${c.doctor}'s clinic.`],
   intro: () => ['உங்க மாத்திரை எப்படி சாப்பிடணும்னு சொல்றேன்.', 'आपकी दवाइयाँ कैसे लेनी हैं, बताती हूँ।', 'Let me explain how to take your tablets.'],
   med: c => [medText('ta', c.med), medText('hi', c.med), medEn(c.med)],
   warn: c => [`${c.warnings.map(w => warnWord(w, 'ta')).join(', ')} இருந்தா உடனே ஹாஸ்பிட்டலுக்கு போங்க, இல்லனா 108-க்கு கூப்பிடுங்க.`, `${c.warnings.map(w => warnWord(w, 'hi')).join(', ')} हो तो तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए।`, `If you have ${c.warnings.join(', ')}, go to hospital at once or call 108.`],
@@ -426,7 +427,7 @@ const TPL = {
   doseConfirm: c => [`${names(c.meds)} சாப்டீங்க, சரியா?`, `${names(c.meds)} ले ली, सही?`, `You took ${names(c.meds)}, right?`],
   doseLater: c => [`சரி ${honour(c.p)}, அரை மணி கழிச்சு கூப்பிடுறேன்.`, 'ठीक है जी, आधे घंटे बाद फिर फ़ोन करूँगी।', "Okay, I'll call again in 30 minutes."],
   noise: () => ['கொஞ்சம் சத்தம் அதிகமா இருக்கு, திரும்ப சொல்லுங்க.', 'आवाज़ साफ़ नहीं आई, फिर से बोलिए।', "It's a bit noisy, please say that again."],
-  keypad: () => ['சாப்டீங்கன்னா 1, இல்லன்னா 2 அழுத்துங்க.', 'दवाई ले ली हो तो 1 दबाइए, नहीं तो 2।', 'Press 1 if you took it, 2 if not.'],
+  yesNo: c => [`மாத்திரை சாப்டீங்களா ${honour(c.p)}? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'दवाई ले ली जी? बस हाँ या नहीं बोलिए।', 'Have you taken your tablets? Just say yes or no.'],
   silence: c => [`${honour(c.p)}, கேக்குதா?`, 'जी, आवाज़ आ रही है?', 'Can you hear me?'],
   otherPerson: c => [`பரவாயில்ல. ${c.p.name} ${honour(c.p)} கிட்ட டாக்டர் கிளினிக்ல இருந்து கூப்டாங்கன்னு சொல்லுங்க. அரை மணி கழிச்சு கூப்பிடுறேன்.`, `कोई बात नहीं। ${c.p.name} जी को बताइए कि डॉक्टर के क्लिनिक से फ़ोन आया था। आधे घंटे बाद फिर करूँगी।`, `No problem. Please tell ${c.p.name} the doctor's clinic called. I'll call back in 30 minutes.`],
   flagConfirm: c => [TA_FLAG[c.flag], HI_FLAG[c.flag], EN_FLAG[c.flag]],
@@ -439,8 +440,9 @@ const TPL = {
   spell: c => [`${c.med.name} ஸ்பெல்லிங்: ${letters(c.med.name)}. அது ${lookText('ta', c.med)}.`, `${c.med.name} की स्पेलिंग: ${letters(c.med.name)}। यह ${lookText('hi', c.med)} है।`, `${c.med.name} is spelt ${letters(c.med.name)}. It is the ${lookText('en', c.med)}.`],
   checking: c => [`ஒரு நிமிஷம் ${honour(c.p)}, பார்க்கறேன்.`, 'एक मिनट जी, देखती हूँ।', 'One moment, let me check.'],
   // conversational explain call: one tablet at a time
-  chooseLang: c => [`வணக்கம், ${c.doctor} கிளினிக்ல இருந்து கூப்பிடுறோம். தமிழ்ல பேச 1 அழுத்துங்க, இல்லனா தமிழ்னு சொல்லுங்க.`, `नमस्ते, ${c.doctor} क्लिनिक से फ़ोन है। हिंदी के लिए 2 दबाइए, या हिंदी बोलिए।`, `Hello from ${c.doctor}'s clinic. Press 1 or say Tamil; press 2 or say Hindi.`],
-  langSet: c => ['சரி, தமிழ்ல பேசறேன்.', 'ठीक है, हिंदी में बात करती हूँ।', `Okay, I'll speak ${c.p.lang === 'hi' ? 'Hindi' : 'Tamil'}.`],
+  // The call opens in English and asks; the patient answers in the language they want (no keypad).
+  chooseLang: c => [`வணக்கம் ${c.p.name}, நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன். தமிழ், ஹிந்தி, இங்கிலீஷ், எதுல பேசலாம்?`, `नमस्ते ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ। हिंदी, तमिल या इंग्लिश, किसमें बात करें?`, `Hello ${c.p.name}, I'm calling from ${c.doctor}'s clinic about your new tablets. Which language would you like, English, Tamil or Hindi?`],
+  langSet: c => ['சரி, தமிழ்ல பேசறேன்.', 'ठीक है, हिंदी में बात करती हूँ।', `Okay, I'll speak ${LANG_EN[c.p.lang] ?? 'Tamil'}.`],
   checkMed: c => [`${tabletWord('ta', c.med)}, ${c.med.name}, எப்போ சாப்பிடுவீங்க ${honour(c.p)}?`, `${tabletWord('hi', c.med)}, ${c.med.name}, कब लेंगे जी?`, `When will you take the ${tabletWord('en', c.med)}, ${c.med.name}?`],
   rightShort: c => [`சரி ${honour(c.p)}.`, 'सही जी।', 'Right.'],
   fixMed: c => [`இல்ல ${honour(c.p)}. ${medText('ta', c.med)}`, `नहीं जी। ${medText('hi', c.med)}`, `Not quite. ${medEn(c.med)}`],
@@ -457,7 +459,7 @@ const tabletWord = (lang, m) => { const col = COLOURS[m.colour]; return lang ===
 // One agent line in the patient's language plus an English gloss for the screen.
 export function line(lang, key, ctx) {
   const [ta, hi, en] = TPL[key]({ doctor: 'Dr. Meena', ...ctx });
-  return { text: lang === 'hi' ? hi : ta, en, lang };
+  return { text: lang === 'hi' ? hi : lang === 'en' ? en : ta, en, lang };
 }
 
 // Times of day the patient mentioned ("kaalaila", "रात", "night").
@@ -466,11 +468,21 @@ export function timesSaid(text) {
   return SLOTS.filter(slot => toks.some(tok => TIME_WORDS[slot].some(w => tok.startsWith(w.toLowerCase().normalize('NFC')))));
 }
 
-// Which language the patient chose: key 1/2, the word, or simply the script they answered in.
-export function langChoice(text = '', key = '') {
-  if (key === '1' || /tamil|தமிழ்|thamizh/i.test(text) || /[஀-௿]/.test(text)) return 'ta';
-  if (key === '2' || /hindi|हिंदी|हिन्दी/i.test(text) || /[ऀ-ॿ]/.test(text)) return 'hi';
-  return '';
+// A language the patient asks for by name, in any script ("Tamil la pesunga", "इंग्लिश में", "speak English").
+// Stems, so suffixed forms count too: தமிழ்ல, தமிழில, இங்கிலீஷ்ல, अंग्रेज़ी में.
+const LANG_WORDS = [['en', /english|inglish|இங்கிலீஷ|ஆங்கில|इंग्लिश|अंग्रेज/i], ['ta', /tamil|thamizh|தமிழ|तमिल/i], ['hi', /hindi|ஹிந்தி|இந்தி(?!ய)|हिंदी|हिन्दी/i]]; // இந்தியா is India
+export const langAsked = (text = '') => LANG_WORDS.find(([, re]) => re.test(text))?.[0] ?? '';
+// The language of the script a reply is written in (speech-to-text writes Tamil and Hindi in their own scripts).
+export const langOfScript = (text = '') => (/[஀-௿]/.test(text) ? 'ta' : /[ऀ-ॿ]/.test(text) ? 'hi' : /[a-z]/i.test(text) ? 'en' : '');
+// Just picking up the phone ("hello?", "yes") says nothing about the language.
+const PICKUP = new Set(['hello', 'helo', 'hallo', 'hi', 'hey', 'yes', 'ya', 'yeah', 'ok', 'okay', 'haan', 'han', 'hmm', 'sir', 'madam', 'amma', 'ji']);
+
+// Which language the patient chose when asked: the name of one, or simply the language they answered in.
+export function langChoice(text = '') {
+  const asked = langAsked(text);
+  if (asked) return asked;
+  const lang = langOfScript(text);
+  return lang === 'en' && norm(text).trim().split(' ').every(w => PICKUP.has(w)) ? '' : lang;
 }
 
 // What a patient might say back for the whole plan (demo reply chips and tests).
@@ -480,8 +492,8 @@ export function spokenPlan(meds, lang, wrongFirst = false) {
     let times = sortSlots(m.times);
     if (wrongFirst && i === 0) times = times.length > 1 ? [times[0]] : [SLOTS.find(s => !times.includes(s))];
     const col = COLOURS[m.colour];
-    const who = col ? (lang === 'hi' ? `${col.hi} गोली` : `${col.ta} மாத்திரை`) : m.name;
-    const when = lang === 'hi' ? times.map(s => HI_SLOT[s]).join(' और ') : times.length === 1 ? TA_SPOKEN[times[0]] : times.map(s => TA_UM[s]).join(' ');
+    const who = col ? (lang === 'hi' ? `${col.hi} गोली` : lang === 'en' ? `${col.en} tablet` : `${col.ta} மாத்திரை`) : m.name;
+    const when = lang === 'hi' ? times.map(s => HI_SLOT[s]).join(' और ') : lang === 'en' ? times.join(' and ') : times.length === 1 ? TA_SPOKEN[times[0]] : times.map(s => TA_UM[s]).join(' ');
     return `${who} ${when}`;
   }).join(', ');
 }

@@ -113,7 +113,7 @@ function run(ws, session) {
       if (!audio || ended || session.end) return void startSilence(); // a noise, not an answer: keep waiting
       const t = Date.now();
       let text = '';
-      try { text = (await stt(pcmToWav(audio), s.p.lang)).transcript; } catch (e) { console.warn(`live call: speech-to-text failed (${e.message})`); }
+      try { text = (await stt(pcmToWav(audio), listen?.sttLang ?? s.p.lang)).transcript; } catch (e) { console.warn(`live call: speech-to-text failed (${e.message})`); }
       console.log(`live call heard "${text}" in ${Date.now() - t} ms`);
       if (!text) return void startSilence();
       bargeIn(); // the patient has answered: no need to finish the question

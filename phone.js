@@ -6,7 +6,7 @@ import { converse } from './llm.js';
 import { classify } from './public/core.js';
 import { tts, prewarm, stt, voiceReady } from './voice.js';
 
-const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
+const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
 const HINTS = { // words patients say, to bias the phone line's speech recognition
   ta: ['எடுத்துட்டேன்', 'சாப்டேன்', 'இன்னும் இல்ல', 'ஆமா', 'இல்ல', 'தலை சுத்துது', 'நெஞ்சு வலி', 'ஸ்பெல்லிங்', 'புரியல'],
   hi: ['ले ली', 'खा ली', 'अभी नहीं', 'हाँ', 'नहीं', 'चक्कर', 'सीने में दर्द', 'स्पेलिंग', 'समझ नहीं'],
@@ -39,6 +39,7 @@ export function plivoSignatureOk(url, params, nonce, signatures, token = plivo()
 const xml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 async function twiml(session, out) {
+  session.sttLang = out.listen?.sttLang; // the language the next reply is heard in ('auto' while it is being chosen)
   const { s, base, id } = session;
   let audio = '';
   for (const l of out.say) {
@@ -61,7 +62,7 @@ async function twiml(session, out) {
     // the keypad steps use GetInput (keys only) and a spoken reply is recorded and heard by Sarvam, like the browser demo.
     // GetInput's executionTimeout counts from the end of the prompt (5-60 s); Record stops after 3 s of silence.
     // With no input either runs the next element, so the Redirect reports the silence to the same action URL.
-    const plivoKeys = keys || s.phase === 'lang'; // "press 1 for Tamil": the language is not known yet
+    const plivoKeys = keys;
     body = session.via === 'plivo'
       ? (plivoKeys
         ? `<GetInput action="${action}" method="POST" inputType="dtmf" numDigits="1" executionTimeout="${Math.min(60, Math.max(5, out.listen.timeout))}" redirect="true">${audio}</GetInput>`
@@ -119,6 +120,8 @@ export async function placeCall(base, { p, type, slot, retry, answer, live = fal
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
   const lines = allLines(s);
   for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3');
+  // The patient may switch language on the call: the other languages' lines get ready meanwhile, without holding up the dial.
+  for (const lang of ['ta', 'hi', 'en'].filter(l => l !== s.p.lang)) prewarm(allLines({ ...s, p: { ...s.p, lang } }).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3').catch(() => {});
   let r;
   if (via === 'plivo') {
     const { id: authId, token, from } = plivo();
@@ -215,7 +218,7 @@ export async function webhook(route, id, url, raw, headers) {
     return [200, type, await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
-    const heard = params.SpeechResult || params.Speech || (params.RecordUrl && !params.Digits ? await hear(params, s.p.lang) : '');
+    const heard = params.SpeechResult || params.Speech || (params.RecordUrl && !params.Digits ? await hear(params, session.sttLang ?? s.p.lang) : '');
     const conf = params.Confidence || params.SpeechConfidenceScore; // Twilio || Plivo names
     const input = params.Digits ? { type: 'key', key: params.Digits }
       : heard ? { type: 'speech', text: heard, conf: conf ? Number(conf) : null }

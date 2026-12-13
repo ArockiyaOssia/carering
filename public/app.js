@@ -2,13 +2,13 @@
 // 2) The server texts the family contact and schedules the calls. 3) Follow-ups shows what the calls found.
 // Reports: the doctor speaks any medical report and shares it (reports.js). Settings: doctor, voice, call style.
 // When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, langAsked } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 import { initReports } from './reports.js';
 
 const SPEECH = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
-const LANG_NAME = { ta: 'Tamil', hi: 'Hindi' };
+const LANG_NAME = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const EXAMPLE = 'Saroja, 62, Tamil. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, three months. Warn giddiness, leg swelling.'; // no phone numbers: the doctor says them, so a demo never calls a stranger
 
@@ -358,10 +358,10 @@ async function askForMissing() {
         appendText(`Phone ${d}.`, false);
         await speak(`Mobile ${d.slice(0, 5).split('').join(' ')}, ${d.slice(5).split('').join(' ')}.`, 'en'); // read back to confirm
       } else if (f === 'lang') {
-        const lang = /hindi|हिंदी|हिन्दी/i.test(said) ? 'hi' : /tamil|தமிழ்/i.test(said) ? 'ta' : '';
+        const lang = langAsked(said);
         if (!lang) continue;
         $('#pLang').value = lang;
-        appendText(lang === 'hi' ? 'Hindi.' : 'Tamil.', false);
+        appendText(`${LANG_NAME[lang]}.`, false);
       } else {
         const name = said.replace(/^(the\s+)?(patient('s)?\s+)?(name\s+is\s+)?/i, '').replace(/[.,]/g, '').trim();
         $('#pName').value = name.replace(/\b\w/g, c => c.toUpperCase());
@@ -608,7 +608,7 @@ function ansStep(said = null) { // said: the checked translation waiting for app
   answering.said = said;
   $('#ansPreview').hidden = !said;
   $('#ansPreview').innerHTML = !said ? ''
-    : said.lang === 'en' ? '<b>No translation available.</b> The patient will hear your words in English.'
+    : said.lang === 'en' ? (said.source === 'none' ? '<b>The patient speaks English:</b> they hear your words as written.' : '<b>No translation available.</b> The patient will hear your words in English.')
       : `<b>${esc(LANG_NAME[said.lang])}, what the patient hears:</b> ${esc(said.text)}<br><b>Back in English:</b> ${esc(said.en)}`;
   $('#ansSend').textContent = said ? 'Approve & call patient back' : 'Translate & check';
   $('#ansSend').disabled = false;
@@ -820,25 +820,32 @@ function setChips(list) {
   $('#chips').innerHTML = list.map((c, i) => `<button type="button" data-chip="${i}" class="chip ${c.kind ?? ''}">${esc(c.label)}</button>`).join('');
 }
 const chip = (text, gloss, extra = {}) => ({ text, label: `${text} · ${gloss}`, ...extra });
-const tablet = (m, lang) => (COLOURS[m.colour] ? (lang === 'hi' ? `${COLOURS[m.colour].hi} गोली` : `${COLOURS[m.colour].ta} மாத்திரை`) : m.name);
-const noise = p => ({ text: p.lang === 'hi' ? 'हम्म… ले…' : 'ம்ம்… சா…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' });
+const tablet = (m, lang) => (COLOURS[m.colour] ? (lang === 'hi' ? `${COLOURS[m.colour].hi} गोली` : lang === 'en' ? `${COLOURS[m.colour].en} tablet` : `${COLOURS[m.colour].ta} மாத்திரை`) : m.name);
+const noise = p => ({ text: p.lang === 'hi' ? 'हम्म… ले…' : p.lang === 'en' ? 'hmm… ta…' : 'ம்ம்… சா…', label: 'TV noise · unclear', conf: 0.3, kind: 'noise' });
 const timesTa = { morning: 'காலையில', afternoon: 'மதியம்', night: 'ராத்திரி' }, timesHi = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
 const otherTimes = t => SLOTS.filter(x => !t.includes(x)).slice(0, 1);
 const CHIPS = {
-  lang: () => [chip('தமிழ்', 'Tamil'), chip('हिंदी', 'Hindi')],
+  lang: () => [chip('English, please', 'English'), chip('தமிழ்ல பேசுங்க', 'Tamil'), chip('हिंदी में बोलिए', 'Hindi')],
   teachMed: (p, s) => {
-    const m = s.meds[s.i], hi = p.lang === 'hi', say = t => t.map(x => (hi ? timesHi : timesTa)[x]).join(hi ? ' और ' : ' ');
+    const m = s.meds[s.i], hi = p.lang === 'hi';
+    if (p.lang === 'en') return [chip(m.times.join(' and '), 'right answer'), chip(otherTimes(m.times).join(' and '), 'wrong answer'), chip("I didn't get the name", "didn't get the name"),
+      chip('Tamil la pesunga', 'switch to Tamil'), chip("I've taken everything, can I hang up?", 'wants to hang up'), chip('Will it rain today?', 'off topic')];
+    const say = t => t.map(x => (hi ? timesHi : timesTa)[x]).join(hi ? ' और ' : ' ');
     return [chip(say(m.times), 'right answer'), chip(say(otherTimes(m.times)), 'wrong answer'),
       hi ? chip('दो बार, खाने के बाद', 'free answer') : chip('ரெண்டு வேளை, சாப்பாட்டுக்கு அப்புறம்', 'free answer'),
       hi ? chip('इसका नाम समझ नहीं आया', "didn't get the name") : chip('பேர் புரியல', "didn't get the name"),
       hi ? chip('सब ले लिया, फ़ोन रख दूँ?', 'wants to hang up') : chip('நான் எல்லாத்தையும் சாப்பிட்டுட்டேன், ஃபோன் வைக்கிறீங்களா?', 'wants to hang up'),
       hi ? chip('आज बारिश होगी क्या?', 'off topic') : chip('இன்னிக்கு மழை வருமா?', 'off topic')];
   },
-  qa: p => (p.lang === 'hi'
+  qa: p => (p.lang === 'en' ? [chip('No, no doubts', 'no doubts'), chip('My sugar is high, can I double Glycomet?', 'doctor question'), chip('Is the yellow tablet before food?', 'tablet question'), chip('Will it rain today?', 'off topic')]
+    : p.lang === 'hi'
     ? [chip('नहीं, कोई सवाल नहीं', 'no doubts'), chip('शुगर ज़्यादा है, दवाई बढ़ा दूँ?', 'doctor question'), chip('गुलाबी गोली खाने से पहले लूँ?', 'tablet question'), chip('आज बारिश होगी क्या?', 'off topic')]
     : [chip('இல்ல', 'no doubts'), chip('சுகர் அதிகமா இருக்கு, Glycomet டோஸ் கூட்டலாமா?', 'doctor question'), chip('மஞ்சள் மாத்திரை சாப்பாட்டுக்கு முன்னாடியா?', 'tablet question'), chip('இன்னிக்கு மழை வருமா?', 'off topic')]),
-  yesno: p => (p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]),
-  dose: p => (p.lang === 'hi'
+  yesno: p => (p.lang === 'en' ? [chip('Yes', 'yes'), chip('No', 'no')] : p.lang === 'hi' ? [chip('हाँ', 'yes'), chip('नहीं', 'no')] : [chip('ஆமா', 'yes'), chip('இல்ல', 'no')]),
+  dose: p => (p.lang === 'en'
+    ? [chip('Yes, I took it', 'took it'), chip('took it', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('Not yet', 'not yet'),
+      chip('She is not at home', 'someone else answers'), chip('I am feeling giddy', 'feeling giddy', { kind: 'red' }), chip("I didn't get the name, can you spell it?", 'spell the name'), noise(p)]
+    : p.lang === 'hi'
     ? [chip('हाँ जी, ले ली', 'took it'), chip('ले ली', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('अभी नहीं', 'not yet'),
       chip('वो घर पर नहीं हैं', 'someone else answers'), chip('चक्कर आ रहे हैं', 'feeling giddy', { kind: 'red' }), chip('नाम समझ नहीं आया, स्पेलिंग बताइए', 'spell the name'), noise(p)]
     : [chip('எடுத்துட்டேன்', 'took it'), chip('எடுத்துட்டேன்', 'took it, noisy line', { conf: 0.45, kind: 'noise' }), chip('இன்னும் இல்ல', 'not yet'),
@@ -847,6 +854,8 @@ const CHIPS = {
   doubt: p => {
     const [m0] = p.plan.medicines;
     const m1 = p.plan.medicines[1] ?? m0, m2 = p.plan.medicines[2] ?? m0;
+    if (p.lang === 'en') return [chip(`The ${tablet(m1, 'en')} ran out, should I buy more?`, 'ran out, buy again?'), chip(`When do I take the ${tablet(m2, 'en')}?`, 'when do I take it?'),
+      chip(`Can I stop ${m0.name}?`, 'can I stop it?'), chip('What do the tablets look like?', 'what do they look like?'), chip('I have chest pain', 'chest pain', { kind: 'red' })];
     return p.lang === 'hi'
       ? [chip(`${tablet(m1, 'hi')} ख़त्म हो गई, दोबारा लेनी है?`, 'ran out, buy again?'), chip(`${tablet(m2, 'hi')} कब लेनी है?`, 'when do I take it?'),
         chip(`${m0.name} बंद कर दूँ?`, 'can I stop it?'), chip('कौन सी गोली कैसी दिखती है?', 'what do they look like?'), chip('सीने में दर्द है', 'chest pain', { kind: 'red' })]

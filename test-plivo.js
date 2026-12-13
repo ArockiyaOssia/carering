@@ -124,7 +124,7 @@ const sent = calls.length;
 await hook('gather', id2, { ...CALL2, RecordUrl: 'https://evil.example/plivo.com/x.wav', RecordingDurationMs: '2000' });
 assert.ok(calls.slice(sent).every(c => !c.url.includes('evil')), 'no request to a foreign recording URL');
 
-// 8. Two unheard replies on a noisy line: keypad only (1 = taken, 2 = not yet), with no speech language.
+// 8. Two unheard replies on a noisy line: a plain yes/no question, still answered by voice (never "press 1").
 plivoReply = { status: 201, body: { request_uuid: 'req-3' } };
 const noisy = [];
 const id3 = await placeCall(BASE, { p, type: 'dose', slot: 'morning' }, s => noisy.push(s));
@@ -134,8 +134,9 @@ const mumble = n => ({ ...CALL3, RecordUrl: `https://media.plivo.com/v1/Account/
 heardNext.push('ம்ம்', 'சா');
 await hook('gather', id3, mumble(1));
 [, , xml] = await hook('gather', id3, mumble(2));
-assert.ok(xml.includes('<GetInput ') && xml.includes('inputType="dtmf"') && !xml.includes('language=') && !xml.includes('<Record'), xml);
-[, , xml] = await hook('gather', id3, { ...CALL3, Digits: '2' });
+assert.ok(xml.includes('<Record ') && !xml.includes('<GetInput '), xml);
+heardNext.push('இல்ல');
+await hook('gather', id3, mumble(3));
 assert.ok(noisy[0]?.effects.some(e => e.kind === 'retry'), JSON.stringify(noisy[0]?.effects));
 
 // 9. Not answered the first time: a call-back is booked, nothing is marked missed yet.
@@ -154,13 +155,15 @@ assert.equal(missed.length, 1);
 assert.equal(missed[0].end, 'not answered (No Answer)');
 assert.deepEqual(missed[0].effects, [{ kind: 'dose', status: 'missed' }]);
 
-// 10. Explain call: "press 1 for Tamil, 2 for Hindi" is keypad only; after 2 the replies are heard in Hindi.
+// 10. Explain call: opens in English and asks the language by voice, heard in any language; after "Hindi" the replies are heard in Hindi.
 plivoReply = { status: 201, body: { request_uuid: 'req-5' } };
 const id5 = await placeCall(BASE, { p, type: 'explain' }, () => {});
 const CALL5 = { ...CALL, CallUUID: 'call-5', RequestUUID: 'req-5' };
 [, , xml] = await hook('voice', id5, CALL5);
-assert.ok(xml.startsWith('<Response><GetInput ') && xml.includes('inputType="dtmf"') && !xml.includes('language='), xml);
-[, , xml] = await hook('gather', id5, { ...CALL5, Digits: '2' });
+assert.ok(xml.includes('<Record ') && !xml.includes('<GetInput '), xml);
+heardNext.push('हिंदी में बोलिए');
+[, , xml] = await hook('gather', id5, { ...CALL5, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/h0.wav', RecordingDurationMs: '1500' });
+assert.equal(calls.filter(c => c.url.includes('speech-to-text')).at(-1).init.body.get('language_code'), 'unknown');
 assert.ok(xml.includes('<Record '), xml);
 heardNext.push('सुबह और रात');
 await hook('gather', id5, { ...CALL5, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/h1.wav', RecordingDurationMs: '1800' });

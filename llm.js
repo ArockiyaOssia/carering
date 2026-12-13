@@ -37,7 +37,7 @@ const Plan = z.object({
   patient_name: z.string(),
   age: z.number().int(),
   patient_phone: z.string(),
-  language: z.enum(['ta', 'hi', '']),
+  language: z.enum(['ta', 'hi', 'en', '']),
   gender: z.enum(['F', 'M', '']),
   family_name: z.string(),
   family_relation: z.string(),
@@ -64,20 +64,23 @@ Rules:
 - Never guess. If a drug name, strength, timing or duration is unclear or unusual, give your best reading and list that field in uncertain so the doctor checks it.
 - warnings: symptoms the doctor said to watch for, in short plain English. patient_name "" and age 0 if not said.
 - patient_phone and family_phone: the 10-digit Indian mobile numbers if said (digits only), else "". family_relation like "son".
-- language: "ta" if the doctor says Tamil, "hi" for Hindi, else "". gender: "F" or "M" only if clear from the words, else "".`;
+- language: "ta" if the doctor says Tamil, "hi" for Hindi, "en" for English, else "". gender: "F" or "M" only if clear from the words, else "".`;
 
 const PLAN_JSON = `Reply with only a JSON object of this shape, nothing else:
 {"patient_name": "", "age": 0, "patient_phone": "", "language": "", "gender": "", "family_name": "", "family_relation": "", "family_phone": "", "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "uncertain": []}], "warnings": []}`;
 
+const LANG_NAME = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
+const honourFor = p => (p.lang === 'en' ? `${p.name} (by name, no honorific)` : p.lang === 'hi' ? 'जी (ji)' : p.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)');
+const spokenIn = lang => (lang === 'English' ? 'simple, spoken Indian English' : `spoken, colloquial ${lang} in ${lang} script, keeping medicine names in English letters`);
+
 function doubtSystem(patient, plan) {
-  const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
-  const honour = patient.lang === 'hi' ? 'जी (ji)' : patient.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)';
+  const lang = LANG_NAME[patient.lang] ?? 'Tamil', honour = honourFor(patient);
   return `You are CareRing, the phone voice of ${patient.doctor}'s clinic in India, on a call with ${patient.name}, an older patient who cannot read.
 Answer using ONLY the approved prescription plan below.
 kind "answered" only when the plan itself answers the question: which tablet is which (by name, colour or shape), what a tablet looks like, spelling a medicine name letter by letter, when to take it, before or after food, for how long, or whether to buy more of a listed medicine.
 Anything else is kind "ask_doctor" with an empty answer: stopping, skipping, changing or doubling a dose, a missed dose, side effects, symptoms, other medicines, diet. Never give medical advice beyond the plan.
 Example: the plan has Telma (yellow tablet) for 90 days and the patient says the yellow tablet ran out and asks whether to buy it again: that is answered (yes, Telma is for 3 months, ask the family to get more).
-Write answer as spoken, colloquial ${lang} in ${lang} script, keeping medicine names in English letters: at most two sentences of under 15 words each, addressing the patient as ${honour}. Put an English translation in answer_english.
+Write answer as ${spokenIn(lang)}: at most two sentences of under 15 words each, addressing the patient as ${honour}. Put an English translation in answer_english.
 
 Approved plan (JSON): ${JSON.stringify(plan)}`;
 }
@@ -162,7 +165,7 @@ export function cleanPlan(o) {
       name: String(o?.patient_name ?? '').trim(),
       age: Number.isInteger(o?.age) && o.age > 0 ? o.age : '',
       phone: mobile(o?.patient_phone),
-      lang: ['ta', 'hi'].includes(o?.language) ? o.language : '',
+      lang: ['ta', 'hi', 'en'].includes(o?.language) ? o.language : '',
       gender: ['F', 'M'].includes(o?.gender) ? o.gender : '',
       family: { name: String(o?.family_name ?? '').trim(), relation: String(o?.family_relation ?? '').trim(), phone: mobile(o?.family_phone) },
     },
@@ -188,6 +191,7 @@ export async function answerDoubt({ patient, plan, question }) {
 const Said = z.object({ spoken: z.string(), english: z.string() });
 const SCRIPT = { Tamil: { re: /[஀-௿]/, eg: 'டோஸ் மாத்த வேண்டாம்' }, Hindi: { re: /[ऀ-ॿ]/, eg: 'डोज़ मत बदलिए' } };
 export async function translateForPatient({ patient, text }) {
+  if (patient.lang === 'en') return { text: String(text).trim().slice(0, 600), en: String(text).trim().slice(0, 600), lang: 'en', source: 'none' }; // nothing to translate
   const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
   const system = `You translate a doctor's answer for an older patient in India who will hear it on a phone call.
 Translate faithfully into spoken, colloquial ${lang}. Write spoken in ${lang} script (like "${SCRIPT[lang].eg}"), never in English letters; only medicine names may stay in English letters. Keep numbers and doses exactly as given.
@@ -209,8 +213,7 @@ const Turn = z.object({ intent: z.enum(INTENTS), reply: z.string(), reply_englis
 
 // The default system prompt for every call: kind, short, on topic, never beyond the prescription.
 export function callSystemPrompt({ patient, plan, goal }) {
-  const lang = patient.lang === 'hi' ? 'Hindi' : 'Tamil';
-  const honour = patient.lang === 'hi' ? 'जी (ji)' : patient.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)';
+  const lang = LANG_NAME[patient.lang] ?? 'Tamil', honour = honourFor(patient);
   return `You are CareRing, the phone voice of ${patient.doctor}'s clinic in India, on a phone call with ${patient.name}, an older patient who may not be able to read. You speak like a kind, patient clinic nurse.
 
 What you are doing right now: ${goal}
@@ -225,7 +228,7 @@ Rules:
 5. If they want to end the call or are busy: intent "end_call" and an empty reply.
 6. If you cannot make out what they mean: intent "unclear" and a reply asking them to say it again.
 7. Never ask for money, OTPs, bank or Aadhaar details. Never claim to be a human or a doctor.
-8. reply: spoken, colloquial ${lang} in ${lang} script, medicine names in English letters, at most 2 short sentences of under 15 words, addressing the patient as ${honour}. Do not ask the pending question again; the system asks it after your reply. reply_english: an English translation. flag: "none" unless intent is "red_flag".
+8. reply: ${spokenIn(lang)}, at most 2 short sentences of under 15 words, addressing the patient as ${honour}. Do not ask the pending question again; the system asks it after your reply. reply_english: an English translation. flag: "none" unless intent is "red_flag".
 
 Approved prescription (JSON): ${JSON.stringify(plan)}`;
 }

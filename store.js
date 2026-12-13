@@ -184,7 +184,7 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   for (const e of effects) {
     if (e.kind === 'dose') { db.doses.push({ pid, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
     else if (e.kind === 'teach') p.teach = e.status;
-    else if (e.kind === 'lang' && ['ta', 'hi'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
+    else if (e.kind === 'lang' && ['ta', 'hi', 'en'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
     else if (e.kind === 'family') { await toFamily(p, `CareRing (${p.doctor} clinic): ${e.text}`); await toDoctor(p, e.text); }
     else if (e.kind === 'retry') { const j = jobId && db.jobs.find(x => x.id === jobId); schedule(pid, type, at + RETRY_MS, slot, true, j?.answer ? { ticket: j.ticket, answer: j.answer } : {}); } // an answer call keeps its answer
     else if (e.kind === 'alert') {
@@ -227,7 +227,7 @@ export function cleanEffects(list) {
   return (Array.isArray(list) ? list : []).slice(0, 10).map(e => {
     switch (e?.kind) {
       case 'dose': case 'teach': return EFFECT_STATUS[e.kind].includes(e.status) ? { kind: e.kind, status: e.status } : null;
-      case 'lang': return ['ta', 'hi'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
+      case 'lang': return ['ta', 'hi', 'en'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
       case 'family': return str(e.text, 200) ? { kind: 'family', text: str(e.text, 200) } : null;
       case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
