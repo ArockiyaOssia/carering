@@ -136,3 +136,44 @@ function remoteQuail(url, strength) {
     close() { try { ws.close(); } catch {} },
   };
 }
+
+// A whole recording (the doctor's dictation, 16 kHz 16-bit mono WAV) cleaned in one go before Nova: the model
+// in this process, or the remote Quail service (NOISE_URL; frames are pipelined, not paced). Anything that is not
+// a 16 kHz mono WAV, or any failure, returns the audio unchanged, so a dictation never gets worse or lost.
+export async function cleanRecording(wav, strength = tuning.strength) {
+  try {
+    if (!denoiseWanted() || wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF') return { audio: wav, cleaned: false };
+    const rate = wav.readUInt32LE(24), channels = wav.readUInt16LE(22), bits = wav.readUInt16LE(34);
+    if (rate !== 16000 || channels !== 1 || bits !== 16) return { audio: wav, cleaned: false };
+    let at = 12; while (at + 8 <= wav.length && wav.toString('ascii', at, at + 4) !== 'data') at += 8 + wav.readUInt32LE(at + 4);
+    if (at + 8 > wav.length) return { audio: wav, cleaned: false };
+    const pcm = wav.subarray(at + 8, at + 8 + Math.min(wav.readUInt32LE(at + 4), wav.length - at - 8));
+    const frames = []; for (let i = 0; i + 640 <= pcm.length; i += 640) frames.push(pcm.subarray(i, i + 640));
+    let out;
+    if (remoteUrl()) out = await remoteBatch(remoteUrl(), strength, frames);
+    else {
+      await loadDenoise();
+      if (!model) return { audio: wav, cleaned: false };
+      const proc = new sdk.Processor(model, process.env.AIC_SDK_LICENSE); proc.initialize(16000, 320);
+      proc.getContext().setParameter(sdk.ProcessorParameter.EnhancementLevel, strength);
+      const f = new Float32Array(320);
+      out = frames.map(fr => { for (let i = 0; i < 320; i++) f[i] = fr.readInt16LE(i * 2) / 32768; proc.process(f); const o = Buffer.alloc(640); for (let i = 0; i < 320; i++) o.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767))), i * 2); return o; });
+      try { proc.dispose?.(); } catch {}
+    }
+    const data = Buffer.concat(out), head = Buffer.alloc(44);
+    head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+    head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(data.length, 40);
+    return { audio: Buffer.concat([head, data]), cleaned: true };
+  } catch (e) { console.warn(`dictation noise filter skipped: ${e.message}`); return { audio: wav, cleaned: false }; }
+}
+function remoteBatch(url, strength, frames) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url); u.searchParams.set('strength', String(strength));
+    const ws = new WebSocket(u, { perMessageDeflate: false, handshakeTimeout: 4000 }), back = [];
+    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('remote Quail timed out')); }, 20_000);
+    ws.on('open', () => { for (const f of frames) ws.send(f); });
+    ws.on('message', d => { back.push(Buffer.from(d)); if (back.length === frames.length) { clearTimeout(timer); ws.close(); resolve(back); } });
+    ws.on('error', e => { clearTimeout(timer); reject(e); });
+    ws.on('close', () => { if (back.length < frames.length) { clearTimeout(timer); reject(new Error('remote Quail closed early')); } });
+  });
+}
