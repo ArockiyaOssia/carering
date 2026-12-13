@@ -12,38 +12,38 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pcmToWav, wavToPcm } from './audio.js';
+import { classify as classifyKey, keysFor, pool, withPool } from './keys.js';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts');
 const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN', auto: 'unknown' };
-const SARVAM_SPEAKER = { ta: 'kavitha', hi: 'priya', en: 'priya' }; // bulbul:v3 voices
+// bulbul:v3 voice (SARVAM_SPEAKER) and the speaking pace.
+// One voice for every language: a call can switch Tamil <-> English midway, and a different voice would sound
+// like a second person joining the call.
+const SARVAM_ONE = process.env.SARVAM_SPEAKER || 'kavitha';
+const SARVAM_SPEAKER = { ta: SARVAM_ONE, hi: SARVAM_ONE, en: SARVAM_ONE };
+const SARVAM_PACE = Number(process.env.SARVAM_PACE) || 1.1; // 0.95 sounded slow and halting on a real call
+// ElevenLabs voice: ELEVENLABS_VOICE_ID, else Sarah (the voice on the first real calls). One voice for all languages.
 // ElevenLabs premade voices work on the free plan (library voices need a paid plan). Sarah reads Tamil and Hindi.
-const ELEVEN_VOICE = { ta: process.env.ELEVENLABS_VOICE_TA || 'EXAVITQu4vr4xnSDxMaL', hi: process.env.ELEVENLABS_VOICE_HI || 'EXAVITQu4vr4xnSDxMaL', en: process.env.ELEVENLABS_VOICE_EN || 'EXAVITQu4vr4xnSDxMaL' };
+const ELEVEN_ONE = process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL';
+const ELEVEN_VOICE = { ta: ELEVEN_ONE, hi: ELEVEN_ONE, en: ELEVEN_ONE }; // the same voice in every language
+const ELEVEN_SPEED = Number(process.env.ELEVENLABS_SPEED) || 0.9; // 0.95 felt rushed for older patients on a real call (0.7-1.2)
 const DOWN_MS = 10 * 60_000;
 
-const keysFor = env => Object.keys(process.env).filter(k => k === env || new RegExp(`^${env}_\\d+$`).test(k)).sort().map(k => process.env[k]).filter(Boolean);
-const down = new Map(); // provider -> time it may be tried again
-const isDown = id => (down.get(id) ?? 0) > Date.now();
-const nextKey = {};
-const httpError = (name, status, detail = '') => Object.assign(new Error(`${name} ${status}${detail ? ` ${detail}` : ''}`), { status });
+const down = new Map(); // provider -> time it may be tried again (set when every key is out)
+const ENV_OF = {};
+const isDown = id => (down.get(id) ?? 0) > Date.now() || (ENV_OF[id] ? pool(ENV_OF[id]).allOut() : false);
+const httpError = (name, status, detail = '') => Object.assign(new Error(`${name} ${status}${detail ? ` ${detail}` : ''}`), { status, body: detail });
+// A failed HTTP response as an error, with the body kept so a "no credits" body moves to the next key.
+const failed = async (name, r) => httpError(name, r.status, (await r.text().catch(() => '')).slice(0, 300));
 
-// Try each key of a provider; 401/402/403/429 moves to the next key, and when all keys refuse
-// for billing or auth the provider is parked for DOWN_MS.
+// Keys round robin (keys.js): a key out of credit, revoked or rate limited is skipped at once for the next.
+// When every key of a provider is out, the provider itself is skipped for DOWN_MS.
 async function withKeys(id, env, fn) {
-  const keys = keysFor(env);
-  let last;
-  for (let i = 0; i < keys.length; i++) {
-    const k = ((nextKey[id] ?? 0) + i) % keys.length;
-    try {
-      const out = await fn(keys[k]);
-      nextKey[id] = k;
-      return out;
-    } catch (e) {
-      last = e;
-      if (![401, 402, 403, 429].includes(e.status)) throw e;
-    }
+  ENV_OF[id] = env;
+  try { return await withPool(env, fn); } catch (e) {
+    if (pool(env).allOut()) { down.set(id, Date.now() + DOWN_MS); console.warn(`${id}: every key is out (${e.message}); skipped for 10 minutes`); }
+    throw e;
   }
-  if ([401, 402, 403].includes(last?.status)) { down.set(id, Date.now() + DOWN_MS); console.warn(`${id}: every key refused (${last.message}); skipped for 10 minutes`); }
-  throw last ?? new Error(`${id}: no key`);
 }
 
 // ---------- text-to-speech ----------
@@ -55,10 +55,10 @@ const TTS = [
       const r = await fetch('https://api.sarvam.ai/text-to-speech', {
         method: 'POST',
         headers: { 'api-subscription-key': key, 'content-type': 'application/json' },
-        body: JSON.stringify({ text, language_code: LANG[lang], model: 'bulbul:v3', speaker: SARVAM_SPEAKER[lang], pace: 0.95, speech_sample_rate: format === 'pcm' ? 16000 : 24000, output_audio_codec: format === 'pcm' ? 'wav' : 'mp3' }),
+        body: JSON.stringify({ text, target_language_code: LANG[lang], model: 'bulbul:v3', speaker: SARVAM_SPEAKER[lang], pace: SARVAM_PACE, speech_sample_rate: format === 'pcm' ? 16000 : 24000, output_audio_codec: format === 'pcm' ? 'wav' : 'mp3' }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (!r.ok) throw httpError('Sarvam TTS', r.status);
+      if (!r.ok) throw await failed('Sarvam TTS', r);
       const audio = Buffer.concat((await r.json()).audios.map(a => Buffer.from(a, 'base64')));
       return format === 'pcm' ? wavToPcm(audio) : audio;
     },
@@ -69,21 +69,24 @@ const TTS = [
       const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${ELEVEN_VOICE[lang]}?output_format=${format === 'pcm' ? 'pcm_16000' : 'mp3_44100_64'}`, {
         method: 'POST',
         headers: { 'xi-api-key': key, 'content-type': 'application/json' },
-        body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: 0.95 } }),
+        body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: ELEVEN_SPEED } }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (!r.ok) throw httpError('ElevenLabs TTS', r.status);
+      if (!r.ok) throw await failed('ElevenLabs TTS', r);
       return Buffer.from(await r.arrayBuffer());
     },
   },
 ];
-const ttsProviders = () => TTS.filter(p => keysFor(p.env).length);
+// ElevenLabs only by default (smoother and faster on calls); TTS_PROVIDERS=elevenlabs,sarvam adds Sarvam back as a backup.
+const TTS_ORDER = (process.env.TTS_PROVIDERS || 'elevenlabs').split(',').map(x => x.trim());
+const ttsProviders = () => TTS_ORDER.map(id => TTS.find(p => p.id === id)).filter(p => p && keysFor(p.env).length);
 export const voiceReady = () => ttsProviders().length > 0;
 export const voiceName = () => ttsProviders().filter(p => !isDown(p.id)).map(p => p.name)[0] ?? ttsProviders()[0]?.name ?? null;
 export const audioPath = id => (/^[0-9a-f]{24}$/.test(id) ? path.join(DIR, `${id}.mp3`) : null);
 
 const pending = new Map();
-const cacheId = (text, lang, format) => createHash('sha256').update(`v2|${format}|${lang}|${text}`).digest('hex').slice(0, 24);
+// The voice and pace are part of the id, so changing voice never replays old audio.
+const cacheId = (text, lang, format) => createHash('sha256').update(`v5|${ELEVEN_SPEED}|${format}|${lang}|${TTS_ORDER[0]}|${ELEVEN_VOICE[lang]}|${SARVAM_SPEAKER[lang]}|${SARVAM_PACE}|${text}`).digest('hex').slice(0, 24);
 
 async function synthesize(text, lang, format) {
   if (!LANG[lang] || lang === 'auto') throw new Error(`unsupported language ${lang}`);
@@ -128,15 +131,46 @@ export async function ttsPcm(text, lang) {
 // ElevenLabs streams; Sarvam's REST answer arrives whole (one chunk). A provider is only abandoned
 // for the next one before its first byte: a voice never changes in the middle of a sentence.
 const STREAM_TTS = {
-  sarvam: async function* (key, text, lang) { yield await TTS[0].synth(key, text, lang, 'pcm'); },
+  // Sarvam's streaming socket: first audio ~0.4 s after the text is sent (the REST call returns the whole clip in ~1.5-3 s,
+  // which left gaps between sentences on a real call).
+  sarvam: async function* (key, text, lang) {
+    const { WebSocket } = await import('ws');
+    const ws = new WebSocket('wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v3&send_completion_event=true', { headers: { 'Api-Subscription-Key': key } });
+    const queue = []; let done = false, fail = null, wake = null;
+    const poke = () => { const w = wake; wake = null; w?.(); };
+    const timer = setTimeout(() => { fail ??= httpError('Sarvam TTS stream', 0, 'timed out'); poke(); ws.terminate(); }, 15_000);
+    ws.on('unexpected-response', (_q, res) => { fail = httpError('Sarvam TTS stream', res.statusCode); poke(); });
+    ws.on('error', e => { fail ??= httpError('Sarvam TTS stream', 0, e.message); poke(); });
+    ws.on('close', () => { done = true; poke(); });
+    ws.on('open', () => {
+      ws.send(JSON.stringify({ type: 'config', data: { target_language_code: LANG[lang], speaker: SARVAM_SPEAKER[lang], pace: SARVAM_PACE, output_audio_codec: 'linear16', speech_sample_rate: '16000', min_buffer_size: 30, max_chunk_length: 150 } }));
+      ws.send(JSON.stringify({ type: 'text', data: { text } }));
+      ws.send(JSON.stringify({ type: 'flush' }));
+    });
+    ws.on('message', raw => {
+      let m; try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.type === 'audio' && m.data?.audio) queue.push(Buffer.from(m.data.audio, 'base64'));
+      else if (m.type === 'event' && m.data?.event_type === 'final') { done = true; ws.close(); }
+      else if (m.type === 'error') { const msg = String(m.data?.message ?? ''); fail = httpError('Sarvam TTS stream', /credit|quota/i.test(msg) ? 402 : /key|auth/i.test(msg) ? 401 : 0, msg.slice(0, 120)); ws.close(); }
+      poke();
+    });
+    try {
+      for (;;) {
+        if (queue.length) { yield queue.shift(); continue; }
+        if (fail) throw fail;
+        if (done) return;
+        await new Promise(r => { wake = r; });
+      }
+    } finally { clearTimeout(timer); if (ws.readyState <= 1) ws.terminate(); }
+  },
   elevenlabs: async function* (key, text, lang) {
     const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${ELEVEN_VOICE[lang]}/stream?output_format=pcm_16000&optimize_streaming_latency=3`, {
       method: 'POST',
       headers: { 'xi-api-key': key, 'content-type': 'application/json' },
-      body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: 0.95 } }),
+      body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: ELEVEN_SPEED } }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!r.ok) throw httpError('ElevenLabs TTS', r.status);
+    if (!r.ok) throw await failed('ElevenLabs TTS', r);
     let odd = null; // 16-bit samples can be split across network chunks
     for await (const c of r.body) {
       let b = Buffer.from(c);
@@ -152,20 +186,22 @@ export async function* ttsStream(text, lang) {
   try { const pcm = await readFile(path.join(DIR, `${id}.pcm`)); pcmMemo.set(id, pcm); yield pcm; return; } catch { /* not cached */ }
   const errors = [], usable = ttsProviders(), live = usable.filter(p => !isDown(p.id));
   for (const p of live.length ? live : usable) {
-    const keys = keysFor(p.env);
-    for (let i = 0; i < keys.length; i++) {
-      const k = ((nextKey[p.id] ?? 0) + i) % keys.length, got = [];
+    ENV_OF[p.id] = p.env;
+    const keys = pool(p.env);
+    for (const key of keys.order()) {
+      const got = [];
       try {
-        for await (const chunk of STREAM_TTS[p.id](keys[k], text, lang)) { got.push(chunk); yield chunk; }
-        nextKey[p.id] = k;
+        for await (const chunk of STREAM_TTS[p.id](key, text, lang)) { got.push(chunk); yield chunk; }
+        keys.ok(key);
         const pcm = Buffer.concat(got);
         if (pcm.length) { pcmMemo.set(id, pcm); mkdir(DIR, { recursive: true }).then(() => writeFile(path.join(DIR, `${id}.pcm`), pcm)).catch(() => {}); }
         return;
       } catch (e) {
+        const why = classifyKey({ status: e.status, text: `${e.body ?? ''} ${e.message}` });
+        if (why) keys.report(key, why); // this key is spent: the next sentence goes to the next key
         if (got.length) return; // half a sentence already played: stop here rather than restart in another voice
         errors.push(e.message);
-        if (![401, 402, 403, 429].includes(e.status)) break;
-        if (i === keys.length - 1 && e.status !== 429) down.set(p.id, Date.now() + DOWN_MS);
+        if (!why) break;
       }
     }
   }
@@ -192,7 +228,7 @@ const STT = [
       form.append('model', 'saaras:v4');
       form.append('language_code', LANG[lang] ?? 'unknown');
       const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': key }, body: form, signal: AbortSignal.timeout(10_000) });
-      if (!r.ok) throw httpError('Sarvam STT', r.status);
+      if (!r.ok) throw await failed('Sarvam STT', r);
       const j = await r.json();
       return { transcript: String(j.transcript ?? '').trim(), language: j.language_code ?? null };
     },
@@ -206,7 +242,7 @@ const STT = [
       if (['ta', 'hi', 'en'].includes(lang)) form.append('language_code', lang);
       form.append('tag_audio_events', 'false');
       const r = await fetch('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': key }, body: form, signal: AbortSignal.timeout(8_000) });
-      if (!r.ok) throw httpError('ElevenLabs STT', r.status);
+      if (!r.ok) throw await failed('ElevenLabs STT', r);
       const j = await r.json();
       return { transcript: String(j.text ?? '').trim(), language: j.language_code ?? null };
     },
@@ -222,7 +258,7 @@ const STT = [
       if (['ta', 'hi', 'en'].includes(lang)) form.append('language', lang);
       if (hints) form.append('prompt', hints.slice(0, 400)); // medicine names and common replies bias the spelling
       const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(8_000) });
-      if (!r.ok) throw httpError('Groq Whisper', r.status);
+      if (!r.ok) throw await failed('Groq Whisper', r);
       const text = String((await r.json()).text ?? '').trim();
       return { transcript: HALLUCINATION.test(text) ? '' : text, language: null };
     },
@@ -246,10 +282,29 @@ export async function stt(audio, lang, { pcm = false, hints = '' } = {}) {
 
 // ---------- streaming speech-to-text (one WebSocket per call) ----------
 // The patient's audio goes up as it arrives; the provider's own VAD ends each utterance.
-//   Sarvam saaras:v4, balanced stream, codemix (English words come back in English letters, so "நைட்" arrives as "night"; VAD 0.3, 500 ms silence,
+//   Sarvam saaras:v4, balanced stream, codemix, language pinned to the patient's (with "auto" the live partials
+//   guessed English on a real Tamil call: "It's been quite a while..."). English words still come back in English letters ("நைட்" -> "night"; VAD 0.3, 500 ms silence,
 //   250 ms minimum speech, 300 ms pre-roll), then ElevenLabs Scribe v2 realtime (VAD commit, 500 ms).
 // Events: onPartial(text) while they talk, onFinal(text) once per utterance, onError(err) if the socket dies.
+// English: Deepgram Flux first. It has turn detection built in (faster and surer end of turn than a silence
+// timer) and an eager end of turn, used to start the reply early (stream.js holds its audio until the turn is
+// confirmed and drops it if the patient carries on). Thresholds as tuned in production: eager 0.6, end of turn
+// 0.7, 5 s timeout. Tamil and Hindi: Sarvam codemix. A call that switches language reconnects to the right one.
+const FLUX = { eager: process.env.DEEPGRAM_EAGER_EOT_THRESHOLD || '0.6', eot: process.env.DEEPGRAM_EOT_THRESHOLD || '0.7', timeout: process.env.DEEPGRAM_EOT_TIMEOUT_MS || '5000' };
 const RT_STT = [
+  {
+    id: 'deepgram-flux', name: 'Deepgram Flux', env: 'DEEPGRAM_API_KEY', langs: ['en'],
+    url: () => `wss://api.deepgram.com/v2/listen?${new URLSearchParams({ model: 'flux-general-en', encoding: 'linear16', sample_rate: '16000', eot_threshold: FLUX.eot, eager_eot_threshold: FLUX.eager, eot_timeout_ms: FLUX.timeout })}`,
+    headers: key => ({ Authorization: `Token ${key}` }),
+    audio: pcm => pcm, // raw binary PCM
+    end: () => JSON.stringify({ type: 'CloseStream' }),
+    read: m => m.type === 'Connected' ? { type: 'ready' }
+      : m.type === 'TurnInfo' && m.event === 'Update' ? { type: 'partial', text: m.transcript }
+      : m.type === 'TurnInfo' && m.event === 'EagerEndOfTurn' ? { type: 'eager', text: m.transcript }
+      : m.type === 'TurnInfo' && m.event === 'TurnResumed' ? { type: 'resumed' }
+      : m.type === 'TurnInfo' && m.event === 'EndOfTurn' ? { type: 'final', text: m.transcript }
+      : m.type === 'Error' ? { type: 'error', text: `${m.code ?? ''}: ${m.description ?? m.message ?? ''}` } : null,
+  },
   {
     id: 'sarvam-rt', name: 'Sarvam Saaras realtime', env: 'SARVAM_API_KEY',
     url: lang => `wss://api.sarvam.ai/speech-to-text-realtime/ws?${new URLSearchParams({ language_code: lang === 'auto' ? 'auto' : LANG[lang] ?? 'auto', model: 'saaras:v4', stream_type: 'balanced', mode: 'codemix', endpointing: 'vad', encoding: 'linear16', sample_rate: '16000', threshold: '0.3', silence_duration_ms: '500', min_speech_duration_ms: '250', prefix_padding_ms: '300' })}`,
@@ -273,7 +328,7 @@ const RT_STT = [
       : /error|exceeded|limit/i.test(m.message_type ?? '') ? { type: 'error', text: `${m.message_type}: ${m.error ?? m.message ?? ''}` } : null,
   },
 ];
-export const sttStreamReady = () => RT_STT.some(p => keysFor(p.env).length && !isDown(p.id));
+export const sttStreamReady = () => RT_STT.some(p => keysFor(p.env).length && !isDown(p.id) && !p.langs); // a provider for every language
 
 function openOne(WS, p, key, lang, on) {
   return new Promise((resolve, reject) => {
@@ -281,7 +336,7 @@ function openOne(WS, p, key, lang, on) {
     let ready = false;
     const fail = (status, why) => { clearTimeout(timer); try { ws.terminate?.() ?? ws.close(); } catch {} reject(httpError(p.name, status, why)); };
     const timer = setTimeout(() => fail(0, 'no session start in 2.5 s'), 2500);
-    ws.on('unexpected-response', (_req, res) => fail(res.statusCode));
+    ws.on('unexpected-response', (_req, res) => { let b = ''; res.on('data', d => { b += d; }); res.on('end', () => fail(res.statusCode, b.slice(0, 200))); res.on('error', () => fail(res.statusCode)); });
     ws.on('error', e => { if (!ready) fail(0, e.message); else on.onError?.(e); });
     ws.on('close', () => { if (ready) on.onClose?.(); else fail(0, 'closed before start'); });
     ws.on('message', raw => {
@@ -295,9 +350,14 @@ function openOne(WS, p, key, lang, on) {
           send: pcm => { if (ws.readyState === 1) ws.send(p.audio(pcm)); },
           close: () => { const end = p.end(); try { if (end && ws.readyState === 1) ws.send(end); ws.close(); } catch {} },
         });
-      } else if (e.type === 'error') { if (!ready) fail(/quota|limit|credit|402/i.test(e.text) ? 402 : /auth|key|401/i.test(e.text) ? 401 : 0, e.text); else on.onError?.(new Error(e.text)); }
+      } else if (e.type === 'error') {
+        if (!ready) fail(0, e.text); // keys.js reads the words: out of credit / invalid key -> next key
+        else { const why = classifyKey({ text: e.text }); if (why) pool(p.env).report(key, why); on.onError?.(new Error(e.text)); } // mid-call: spent key out, the call reconnects on the next
+      }
       else if (e.type === 'partial' && e.text?.trim()) on.onPartial?.(e.text.trim());
       else if (e.type === 'final') on.onFinal?.(String(e.text ?? '').trim());
+      else if (e.type === 'eager' && e.text?.trim()) on.onEager?.(e.text.trim());
+      else if (e.type === 'resumed') on.onResumed?.();
     });
   });
 }
@@ -306,7 +366,7 @@ function openOne(WS, p, key, lang, on) {
 export async function openStt(lang, on, { WebSocket: WS } = {}) {
   WS ??= (await import('ws')).WebSocket;
   const errors = [];
-  for (const p of RT_STT.filter(p => keysFor(p.env).length && !isDown(p.id))) {
+  for (const p of RT_STT.filter(p => keysFor(p.env).length && !isDown(p.id) && (!p.langs || p.langs.includes(lang)))) {
     try { return await withKeys(p.id, p.env, key => openOne(WS, p, key, lang, on)); } catch (e) { errors.push(e.message); }
   }
   throw new Error(`streaming speech-to-text unavailable: ${errors.join('; ') || 'no key set'}`);

@@ -5,18 +5,18 @@
 //   final transcript -> flows.step -> LLM streams its reply -> each sentence goes to streaming TTS as soon
 //   as it is written -> audio frames play while the rest is still being made (audio.js PlaybackClock)
 //
-// Interruptions, in two steps like a person:
-//   1. pause: speech energy over the agent for 300 ms fades it out at once (50 ms cosine, no clearAudio).
-//   2. decide from the words: two or more words (or a stop word: "wait", "இருங்க", "रुको") and the agent
-//      stays stopped and answers what was said. Only "ம்ம்" / "ஆமா" / "haan ji", one stray word, or
-//      nothing at all: the agent carries on from just before where it paused.
+// Interruptions come from words, not sound: the realtime transcript's partials arrive while the patient
+// talks, and two or more real words (or a stop word: "wait", "no", "இருங்க", "रुको") stop the agent with a
+// 50 ms fade and it answers what was said. Fillers and listening sounds ("mm mm", "ohh", "uhh", "ok ok",
+// "ம்ம்", "ஆமா", "haan ji"), coughs and background noise never stop it.
 // Without a realtime STT (no key, socket refused) the call falls back to per-utterance STT on the
 // energy VAD, as before.
 import { step } from './public/flows.js';
-import { classify, isBackchannel, line } from './public/core.js';
+import { classify, isBackchannel, line, YES_WORDS } from './public/core.js';
 import { FRAME_BYTES, FRAME_MS, PlaybackClock, cutFade, durationMs, rms } from './audio.js';
 import { stt, ttsStream, openStt, sttStreamReady } from './voice.js';
 import { CallRecorder } from './recorder.js';
+import { makeCleaner } from './denoise.js';
 
 export const TUNING = {
   startMs: 160,        // speech this long starts an utterance while the agent is quiet
@@ -33,8 +33,8 @@ export const TUNING = {
   llmTimeoutMs: 4000,  // a reply that has not finished by then is cut short
   sttChunkMs: 100,     // audio is sent to the STT socket in 100 ms pieces
 };
-// One word that always means "stop and listen to me", in the languages patients use.
-const STOP_WORDS = /^(wait|stop|hello|sorry|what|one minute|hold on|ruko|rukiye|suniye|ek minute|kya|இருங்க|இரு|நில்லுங்க|ஒரு நிமிஷம்|என்ன|ஹலோ|रुको|रुकिए|सुनिए|एक मिनट|क्या|हेलो)[?.!,।\s]*$/i;
+// One word that always means "stop and listen to me": yes, no, wait, hello, in the languages patients use.
+const STOP_WORDS = /^(no|nope|illa|illai|nahi|nahin|இல்ல|இல்லை|இல்லீங்க|नहीं|नही|yes|yeah|haan|ha|ji|aamaa|aama|amam|sari|ஆமா|ஆமாம்|ஆம்|சரி|சரிங்க|हाँ|हां|जी|wait|stop|hello|sorry|what|one minute|hold on|ruko|rukiye|suniye|ek minute|kya|இருங்க|இரு|நில்லுங்க|ஒரு நிமிஷம்|என்ன|ஹலோ|रुको|रुकिए|सुनिए|एक मिनट|क्या|हेलो)[?.!,।\s]*$/i;
 const HINTS = {
   ta: ['தமிழ்', 'காலையில', 'ராத்திரி', 'மதியம்', 'சாப்பிட்ட அப்புறம்', 'சாப்பிடறதுக்கு முன்னாடி', 'எடுத்துட்டேன்', 'சாப்டேன்', 'இன்னும் இல்ல', 'ஆமா', 'இல்ல', 'திரும்ப சொல்லுங்க', 'புரியல', 'தலை சுத்துது', 'நெஞ்சு வலி'],
   hi: ['हिंदी', 'सुबह', 'रात को', 'दोपहर', 'खाने के बाद', 'खाने से पहले', 'ले ली', 'खा ली', 'अभी नहीं', 'हाँ', 'नहीं', 'फिर से बोलिए', 'समझ नहीं आया', 'चक्कर', 'सीने में दर्द'],
@@ -87,6 +87,9 @@ export class StreamCall {
     this.stt = deps.stt ?? stt;
     this.openStt = deps.openStt !== undefined ? deps.openStt : sttStreamReady() ? openStt : null;
     this.intro = deps.intro ?? (() => null);
+    // Crowded places: Quail Voice Focus plus a near-talker gate on the patient's audio before speech-to-text (denoise.js).
+    this.cleaner = deps.cleaner !== undefined ? deps.cleaner : makeCleaner();
+    this.uttLevels = [];
     this.clock = new PlaybackClock({ leadMs: TUNING.leadMs, now: deps.now });
     this.gen = 0;                 // bumped on every pause/cut: frames of an older generation are never sent
     this.queue = [];              // lines waiting to play: { text, en, lang, audio: LineAudio, pos }
@@ -98,6 +101,7 @@ export class StreamCall {
     this.vad = { floor: 0.006, above: 0, below: 0, speaking: false, pre: [], cap: null, barged: false, endAt: 0 };
     this.inbound = Buffer.alloc(0);
     this.toStt = [];
+    this.rtFailures = 0;
     this.timers = new Set();
     this.turnNo = 0;
     this.stats = { turns: [] };   // ms from end of patient speech to first agent audio
@@ -130,7 +134,11 @@ export class StreamCall {
     for (const t of this.timers) clearTimeout(t);
     this.rt?.close();
     this.rt = null;
-    this.ev('close', { outcome: this.ending ?? outcome });
+    this.keepEnd(); // they hung up after hearing the goodbye: it stands
+    // Hung up at "anything else?": what the call decided stands too (the dose, the call-back).
+    if (this.s.pending) { this.session.effects.push(...this.s.pending.effects); this.ending ??= this.s.pending.outcome; this.s.pending = null; }
+    this.cleaner?.close();
+    this.ev('close', { outcome: this.ending ?? outcome, callerDb: this.cleaner?.callerDb ?? null, noiseFilter: Boolean(this.cleaner?.on) });
     this.rec?.save(this.session.lines).catch(e => console.warn(`call recording: ${e.message}`));
     this.finishCall(this.ending ?? outcome);
   }
@@ -148,23 +156,83 @@ export class StreamCall {
       const rt = await this.openStt(want, {
         onPartial: text => { if (this.rt === rt) this.onPartial(text); },
         onFinal: text => { if (this.rt === rt) this.onFinal(text); },
-        onError: e => { if (this.rt === rt) { console.warn(`realtime stt: ${e.message}; per-utterance STT from here`); this.ev('stt_lost', { error: e.message }); this.rt = null; } },
-        onClose: () => { if (this.rt === rt && this.state !== 'ended') { this.ev('stt_lost', { error: 'closed' }); this.rt = null; } },
+        onEager: text => { if (this.rt === rt) this.onEager(text); },
+        onResumed: () => { if (this.rt === rt) this.onResumed(); },
+        onError: e => { if (this.rt === rt) this.sttLost(rt, e.message); },
+        onClose: () => { if (this.rt === rt && this.state !== 'ended') this.sttLost(rt, 'closed'); },
       });
       if (this.state === 'ended') { rt.close(); return; }
-      this.rt = rt; this.rtLang = want;
+      this.rt = rt; this.rtLang = want; this.reconnecting = false; this.rtFailures = 0;
+      if (this.toStt.length) { rt.send(Buffer.concat(this.toStt)); this.toStt = []; } // what she said while it reconnected
       this.ev('stt_open', { name: rt.name, lang: want });
       old?.close();
-    } catch (e) { console.warn(`realtime stt: ${e.message}`); this.ev('stt_lost', { error: e.message }); }
+    } catch (e) {
+      console.warn(`realtime stt: ${e.message}`);
+      this.ev('stt_lost', { error: e.message });
+      if (this.reconnecting) { this.reconnecting = false; this.toStt = []; } // no key left: per-utterance STT from here
+    }
+  }
+
+  // The socket died mid-call (a key ran out of credit, a network blip): reconnect at once on the next key,
+  // keeping the audio heard meanwhile. Three failures in a row and the call goes on with per-utterance STT.
+  sttLost(rt, why) {
+    this.rt = null;
+    this.ev('stt_lost', { error: why });
+    if (this.state === 'ended' || ++this.rtFailures > 3) { this.reconnecting = false; this.toStt = []; return; }
+    console.warn(`realtime stt lost (${why}); reconnecting`);
+    this.reconnecting = true;
+    this.connectStt(this.rtLang ?? this.s.p.lang);
+  }
+
+  // "ஆமாம்", "ok", "சரிங்க" over the goodbye, or over "anything else?" while it is still being asked, agree with
+  // what was just said: let the agent finish. On a real call an "ஆ சரிங்க" to "I'll call back" landed on
+  // "anything else?", was taken as "nothing else", and the call was hung up.
+  agreesWithGoodbye(text) {
+    const closingAsked = this.s.phase === 'closing' && [this.playing, ...this.queue].some(l => l?.text === agentLine(this.s, 'anyMore').text);
+    return Boolean(this.ending || closingAsked) && words(text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ')).every(w => YES_WORDS.includes(w) || isBackchannel(w));
   }
 
   onPartial(text) {
     this.ev('partial', { text, state: this.state });
+    if (this.agreesWithGoodbye(text)) return;
     if (this.state === 'paused' && bargeWordsPass(text)) this.commitBarge(text);
     else if (this.state === 'speaking' && bargeWordsPass(text)) { this.pause(); this.commitBarge(text); } // words before the energy rule fired
   }
 
+  // Flux thinks the turn is probably over: start the reply now, but hold its audio until EndOfTurn confirms it.
+  // The call state is snapshotted first, so TurnResumed (she was only pausing) can put everything back.
+  onEager(text) {
+    if (this.state !== 'listening' || this.speculative || !text) return;
+    this.speculative = { text, snap: { s: structuredClone(this.s), effects: this.session.effects.length, lines: this.session.lines.length, listen: this.listen, ending: this.ending, pendingEnd: this.pendingEnd } };
+    this.held = true;
+    this.ev('eager', { text });
+    this.heard(text, Date.now());
+  }
+  onResumed() { if (this.speculative) this.dropSpeculative('resumed'); }
+  dropSpeculative(why) {
+    const { snap, text } = this.speculative;
+    this.speculative = null; this.held = false;
+    this.gen++; this.turnNo++; this.queue = []; this.playing = null; this.worker = null; this.onLlmStart = null; this.inflight = null;
+    this.s = this.session.s = snap.s;
+    this.session.effects.length = snap.effects; this.session.lines.length = snap.lines;
+    Object.assign(this, { listen: snap.listen, ending: snap.ending, pendingEnd: snap.pendingEnd, state: 'listening' });
+    this.ev('eager_dropped', { why, text });
+  }
+  // EndOfTurn after an eager start: the same words release the held reply; different words start over.
+  confirmSpeculative(text) {
+    const same = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === b.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if (!same(text, this.speculative.text)) { this.dropSpeculative('changed'); return false; }
+    this.speculative = null; this.held = false;
+    this.ev('eager_confirmed', { text });
+    if (this.queue.length) this.startWorker();
+    return true;
+  }
+
   async onFinal(text) {
+    // The caller's own words: learn how loud they speak, so the gate can tell them from people around them.
+    if (text && this.cleaner && this.uttLevels.length >= 5) { const l = [...this.uttLevels].sort((a, b) => a - b); this.cleaner.learn(l[l.length >> 1]); }
+    this.uttLevels = [];
+    if (this.speculative && this.confirmSpeculative(text)) return;
     const heardAt = Date.now(), barged = this.state === 'paused' || this.barged;
     this.ev('utterance', { text, source: this.rt?.name, state: this.state, sinceSpeechEnd: this.vad.endAt ? heardAt - this.vad.endAt : null });
     if (this.state === 'ended') return;
@@ -173,7 +241,7 @@ export class StreamCall {
       this.commitBarge(text);
     }
     if (this.state === 'speaking') { // words over the agent without a pause first (a quiet line)
-      if (!bargeWordsPass(text)) return;
+      if (!bargeWordsPass(text) || this.agreesWithGoodbye(text)) { if (text) this.session.lines.push({ who: 'patient', text, intent: 'listening' }); return; }
       this.pause(); this.commitBarge(text);
     }
     if (!text) return;
@@ -189,6 +257,7 @@ export class StreamCall {
     this.state = 'thinking';
     this.clearListenTimer();
     const turn = ++this.turnNo; // a newer input (the patient cut in) makes this turn's late LLM answer stale
+    this.phaseBefore = this.s.phase;
     let out = step(this.s, input);
     this.record(input);
     this.ev('input', { type: input.type, text: input.text, key: input.key, phase: this.s.phase });
@@ -231,7 +300,10 @@ export class StreamCall {
   }
 
   apply(out, heardAt) {
-    this.session.effects.push(...out.effects);
+    // A call's last decision ("taken, thank you, bye") is only saved once the goodbye has played without
+    // the patient objecting: "இல்லை, நான் போடல" over the goodbye takes the call back to the question.
+    if (out.end) this.pendingEnd = { effects: out.effects, phase: this.phaseBefore };
+    else this.session.effects.push(...out.effects);
     this.say(out.say.filter(l => !l.system), heardAt);
     for (const l of out.say) if (l.system) this.session.lines.push({ who: 'system', text: l.system });
     if (out.end) this.ending = out.end;
@@ -278,7 +350,7 @@ export class StreamCall {
     this.startWorker();
   }
 
-  startWorker() { if (!this.worker && this.state !== 'paused') this.worker = this.play().finally(() => { this.worker = null; }); }
+  startWorker() { if (!this.worker && this.state !== 'paused' && !this.held) this.worker = this.play().finally(() => { this.worker = null; }); }
 
   async play() {
     if (this.state !== 'ended') this.state = 'speaking';
@@ -302,7 +374,7 @@ export class StreamCall {
       if (gen !== this.gen) return;
       this.queue.shift();
       this.playing = null;
-      if (!item.filler && this.queue.length) await sleep(120); // a breath between sentences
+      if (!item.filler && this.queue.length) await sleep(250); // a breath between sentences, unhurried for older patients
     }
     if (this.state === 'ended' || gen !== this.gen) return;
     await sleep(this.clock.bufferedMs()); // what the carrier still holds
@@ -364,7 +436,14 @@ export class StreamCall {
   commitBarge(text) {
     if (this.state !== 'paused') return;
     this.drop(this.resumeTimer);
-    this.ev('barge', { text, line: this.playing?.text });
+    this.ev('barge', { text, line: this.playing?.text, overGoodbye: Boolean(this.ending) });
+    if (this.ending && this.pendingEnd) { // they objected to the goodbye: undo the ending, back to the question
+      this.s.phase = this.pendingEnd.phase;
+      // Back at "anything else?": what the call decided (a call-back, a dose) is still waiting to be saved.
+      if (this.s.phase === 'closing') this.s.pending = { outcome: this.ending, effects: this.pendingEnd.effects };
+      this.ending = null; this.pendingEnd = null;
+      this.session.lines.push({ who: 'system', text: 'Patient objected to the goodbye: call goes on' });
+    }
     this.queue = []; this.playing = null;
     this.barged = true;
     this.turnNo++; // a reply still being written for the old turn is dropped
@@ -395,7 +474,12 @@ export class StreamCall {
     this.armListenTimer();
   }
 
+  keepEnd() { if (this.pendingEnd) { this.session.effects.push(...this.pendingEnd.effects); this.pendingEnd = null; } }
+
   hangupSoon() {
+    this.keepEnd();
+    this.ev('close', { outcome: this.ending, by: 'agent' });
+    this.rec?.save(this.session.lines).catch(e => console.warn(`call recording: ${e.message}`));
     this.state = 'ended';
     for (const t of this.timers) clearTimeout(t);
     this.rt?.close();
@@ -435,11 +519,15 @@ export class StreamCall {
     const v = this.vad, level = rms(f), overAgent = this.state === 'speaking';
     this.rec?.inbound(f, level, this.state, this.threshold(overAgent || v.barged));
     if (this.state === 'ended' || this.state === 'starting') { v.pre = []; return; }
-    if (this.rt) { // the realtime STT hears everything; its own VAD ends the turns
-      this.toStt.push(f);
-      if (this.toStt.length * FRAME_MS >= TUNING.sttChunkMs) { this.rt.send(Buffer.concat(this.toStt)); this.toStt = []; }
+    const rtMode = this.rt || this.reconnecting;
+    if (rtMode) { // the realtime STT hears everything (cleaned and gated in a crowd); its own VAD ends the turns
+      const c = this.cleaner ? this.cleaner.clean(f) : { audio: f, passed: true, level: null };
+      if (c.passed && v.speaking && c.level != null) this.uttLevels.push(c.level);
+      this.toStt.push(c.audio);
+      if (this.rt && this.toStt.length * FRAME_MS >= TUNING.sttChunkMs) { this.rt.send(Buffer.concat(this.toStt)); this.toStt = []; }
+      else if (!this.rt && this.toStt.length > 3000 / FRAME_MS) this.toStt.shift(); // keep the last 3 s while reconnecting
     }
-    if (!this.rt) { if (v.cap) v.cap.push(f); else { v.pre.push(f); if (v.pre.length > TUNING.preRollMs / FRAME_MS) v.pre.shift(); } }
+    if (!rtMode) { if (v.cap) v.cap.push(f); else { v.pre.push(f); if (v.pre.length > TUNING.preRollMs / FRAME_MS) v.pre.shift(); } }
     if (level > this.threshold(overAgent || v.barged)) { v.above += FRAME_MS; v.below = 0; } else {
       v.below += FRAME_MS; v.above = 0;
       // Learn the line's noise only while nobody talks: during the agent's speech the inbound carries its echo.
@@ -447,14 +535,16 @@ export class StreamCall {
     }
     if (!v.speaking && v.above >= (overAgent ? TUNING.bargeMs : TUNING.startMs)) {
       v.speaking = true;
-      if (!this.rt) { v.cap = [...v.pre, ...(v.cap ?? [])]; v.pre = []; }
+      if (!rtMode) { v.cap = [...v.pre, ...(v.cap ?? [])]; v.pre = []; }
       this.clearListenTimer();
       this.ev('speech_start', { overAgent, floor: +v.floor.toFixed(4), level: +level.toFixed(4) });
-      if (overAgent) { if (this.rt) this.pause(); else { this.cut(); v.barged = true; } }
+      // With the realtime transcript only words stop the agent (onPartial/onFinal): "mm", "ohh", a cough or a TV
+      // never do. Without it (fallback), sound over the agent cuts it as before.
+      if (overAgent && !rtMode) { this.cut(); v.barged = true; }
     }
-    if (v.speaking && (v.below >= TUNING.endMs || (!this.rt && v.cap.length * FRAME_MS >= TUNING.maxUtteranceMs))) {
+    if (v.speaking && (v.below >= TUNING.endMs || (!rtMode && v.cap.length * FRAME_MS >= TUNING.maxUtteranceMs))) {
       v.speaking = false; v.endAt = Date.now() - TUNING.endMs;
-      if (this.rt) { Object.assign(v, { above: 0, below: 0 }); if (this.state === 'paused') this.armResume(); }
+      if (rtMode) { Object.assign(v, { above: 0, below: 0 }); if (this.state === 'paused') this.armResume(); }
       else this.utteranceEnd();
     }
   }

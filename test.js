@@ -68,7 +68,10 @@ for (const lang of ['ta', 'hi']) for (const key of LINE_KEYS) {
 // Whole conversations through the shared call engine.
 const saroja = { name: 'Saroja', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', plan: { medicines: meds, warnings: plan.warnings } };
 const sp = (text, conf = null) => ({ type: 'speech', text, conf });
-const run = (s, inputs) => inputs.reduce((_, i) => step(s, i), step(s, { type: 'start' }));
+// A call now ends only after "anything else?": run() lets that pass with a silence, so the tests see the final
+// decision; the closing check itself is tested on its own below.
+const settle = (s, o) => { if (s.phase !== 'closing') return o; const n = step(s, { type: 'silence' }); return { ...n, say: [...o.say, ...n.say] }; };
+const run = (s, inputs) => { let o = inputs.reduce((_, i) => step(s, i), step(s, { type: 'start' })); if (s.phase === 'closing') { const said = o.say; o = step(s, { type: 'silence' }); o = { ...o, say: [...said, ...o.say] }; } return o; };
 const dose = (extra = {}) => startCall({ type: 'dose', p: saroja, slot: 'morning', ...extra });
 
 let call = dose();
@@ -79,10 +82,10 @@ call = dose();
 out = run(call, [sp('ம்ம்', 0.3), sp('சா', 0.3)]);
 assert.equal(out.listen.mode, 'voice'); // two unclear replies on a noisy line: one plain yes/no question, no keypad menu
 assert.doesNotMatch(out.say.at(-1).text, /அழுத்து|1|2/);
-out = step(call, { type: 'speech', text: 'இல்ல', conf: 0.9 });
+out = settle(call, step(call, { type: 'speech', text: 'இல்ல', conf: 0.9 }));
 assert.ok(out.effects.some(e => e.kind === 'retry'));
 call = dose(); run(call, [sp('ம்ம்', 0.3), sp('சா', 0.3)]);
-assert.ok(step(call, { type: 'key', key: '2' }).effects.some(e => e.kind === 'retry'), 'a pressed key still works');
+assert.ok(settle(call, step(call, { type: 'key', key: '2' })).effects.some(e => e.kind === 'retry'), 'a pressed key still works');
 call = dose();
 run(call, [sp('nenju vali illa')]);
 assert.equal(call.phase, 'flagConfirm'); // negated red flag: ask, don't alarm
@@ -272,6 +275,9 @@ assert.ok(!store.summaryDue());
   assert.equal(o.listen.timeout, 45, 'waits on the line while she takes it');
   assert.ok(!o.end);
   o = step(s, { type: 'speech', text: 'போட்டுட்டேன்', conf: 0.9 });
+  assert.equal(s.phase, 'closing', 'asks "anything else?" before hanging up');
+  assert.ok(!o.end && !o.effects.some(e => e.kind === 'dose'), 'nothing saved until the call closes');
+  o = step(s, { type: 'speech', text: 'இல்ல, போதும்', conf: 0.9 });
   const doseFx = o.effects.find(e => e.kind === 'dose');
   assert.equal(doseFx.status, 'taken');
   assert.deepEqual(doseFx.meds, [{ name: 'Glycomet', status: 'taken' }, { name: 'Telma', status: 'helped' }]);
@@ -284,7 +290,7 @@ assert.ok(!store.summaryDue());
   step(s2, { type: 'start' });
   step(s2, { type: 'speech', text: 'white tablet potten, yellow illa', conf: 0.9 });
   step(s2, { type: 'llm', intent: 'not_taken', reply: '', took: ['white'], missing: ['yellow'] });
-  o = step(s2, { type: 'speech', text: 'இல்ல, இப்போ முடியாது', conf: 0.9 });
+  o = settle(s2, step(s2, { type: 'speech', text: 'இல்ல, இப்போ முடியாது', conf: 0.9 }));
   const fx2 = o.effects.find(e => e.kind === 'dose');
   assert.deepEqual([fx2.status, fx2.meds.map(m => m.status)], ['partial', ['taken', 'not_taken']]);
   assert.ok(o.effects.some(e => e.kind === 'retry'));
@@ -321,6 +327,34 @@ assert.ok(!store.summaryDue());
   assert.ok(prompt.includes("DOCTOR'S NOTES") && prompt.includes('call name: Paati') && prompt.includes('never change a tablet'));
   assert.ok(!callSystemPrompt({ patient: { ...rec, vars: {} }, plan: rec.plan, goal: 'g' }).includes("DOCTOR'S NOTES"));
   assert.ok(prompt.includes('morning: Glycomet 500 mg = white round, after food; Telma 40 mg = yellow oval, any time'), 'tablets listed by time of day, by look');
+}
+// Issue #6 fixes.
+{
+  // 8: call times are India time whatever the server's zone (Render is UTC).
+  assert.equal(new Date(store.nextSlot('morning', Date.UTC(2026, 11, 13, 6, 0))).toISOString(), '2026-12-14T02:30:00.000Z', '8 AM IST next day');
+  assert.equal(new Date(store.nextSlot('night', Date.UTC(2026, 11, 13, 6, 0))).toISOString(), '2026-12-13T15:30:00.000Z', '9 PM IST same day');
+  assert.equal(new Date(store.nextSlot('morning', Date.UTC(2026, 11, 13, 1, 0))).toISOString(), '2026-12-13T02:30:00.000Z', 'before 8 AM IST: today');
+  // 11: "stop calling me" on a call: opted out, pending calls cancelled, no new ones booked, back on only by the clinic.
+  const { startCall, step } = await import('./public/flows.js');
+  const ravi = { name: 'Ravi', phone: '9876500009', lang: 'ta', gender: 'M', doctor: 'Dr. Meena', langConfirmed: true, family: { phone: '+14155550123' },
+    plan: { medicines: [{ name: 'Telma', strength: '40 mg', times: ['morning'], food: 'any', days: 30, colour: 'yellow' }], warnings: [] } };
+  await store.savePrescription(ravi);
+  const s = startCall({ type: 'dose', p: store.patient(ravi.phone), slot: 'morning' });
+  step(s, { type: 'start' });
+  const o = step(s, { type: 'speech', text: 'இனிமே கால் பண்ணாதீங்க', conf: 0.9 });
+  assert.ok(o.end && o.effects.some(e => e.kind === 'optout'));
+  await store.recordCall({ pid: ravi.phone, type: 'dose', slot: 'morning', title: 't', lines: [], outcome: o.end, effects: store.cleanEffects(o.effects), channel: 'test' });
+  const r = store.patient(ravi.phone);
+  assert.ok(r.optedOut && /கால்/.test(r.optedOut.words));
+  assert.ok(!store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'pending calls cancelled');
+  store.schedule(ravi.phone, 'dose', Date.now() + 1000, 'morning');
+  assert.ok(!store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'nothing new booked');
+  await store.savePrescription(ravi);
+  assert.ok(store.patient(ravi.phone).optedOut, 'a re-saved prescription does not undo the opt-out');
+  store.setCalls(store.patient(ravi.phone), true);
+  assert.ok(!store.patient(ravi.phone).optedOut && store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'the clinic turns calls back on');
+  // 6: a family number abroad keeps its own country code.
+  assert.equal(store.patient(ravi.phone).family.phone, '+14155550123');
 }
 store.reset();
 assert.equal(store.db.patients.length, 0);

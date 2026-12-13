@@ -9,8 +9,10 @@ import { sendSms } from './phone.js';
 
 // CARERING_DB lets the tests use a scratch file instead of the real demo data.
 const FILE = process.env.CARERING_DB ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'db.json');
-export const EXPLAIN_DELAY_MS = 60_000; // explain call one minute after "Save & send"
-export const RETRY_MS = 60_000; // "call back in 30 minutes", compressed to one minute for the demo
+// DEMO_MODE (on unless DEMO_MODE=off) compresses the waits so a demo shows the whole flow in minutes.
+const DEMO = process.env.DEMO_MODE !== 'off';
+export const EXPLAIN_DELAY_MS = DEMO ? 60_000 : 60 * 60_000; // explain call after "Save & send": 1 min demo, 1 h real
+export const RETRY_MS = DEMO ? 60_000 : 30 * 60_000; // "call back in 30 minutes": 1 min in the demo
 const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
 
 const empty = () => ({ settings: { pharmacyPhone: '', doctorPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [] });
@@ -91,15 +93,22 @@ const id = () => Math.random().toString(36).slice(2, 10);
 const newToken = () => randomBytes(18).toString('base64url'); // 144 bits: unguessable, safe in a URL
 export const patient = pid => db.patients.find(p => p.id === pid);
 
-// Next time a slot comes round (today if still ahead, else tomorrow).
+// Clock times are India time whatever the server's zone (Render runs on UTC: an "8 AM" call rang at 1:30 PM).
+const IST_MS = 330 * 60_000;
+export const ist = t => { const d = new Date(t + IST_MS); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), h: d.getUTCHours(), min: d.getUTCMinutes() }; };
+const istAt = (y, m, d, h = 0) => Date.UTC(y, m, d, h) - IST_MS;
+const dayKey = t => { const d = ist(t); return `${d.y}-${String(d.m + 1).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`; }; // India date
+
+// Next time a slot comes round in India time (today if still ahead, else tomorrow).
 export function nextSlot(slot, from = Date.now()) {
-  const d = new Date(from);
-  d.setHours(SLOT_HOUR[slot], 0, 0, 0);
-  if (d.getTime() <= from) d.setDate(d.getDate() + 1);
-  return d.getTime();
+  const n = ist(from);
+  let at = istAt(n.y, n.m, n.d, SLOT_HOUR[slot]);
+  if (at <= from) at += 86_400_000;
+  return at;
 }
 
 export function schedule(pid, type, at, slot = null, retry = false, extra = {}) {
+  if (patient(pid)?.optedOut) return; // asked not to be called
   db.jobs.push({ id: id(), pid, type, slot, retry, at, status: 'pending', ...extra });
 }
 
@@ -129,8 +138,9 @@ export function answerTicket(ticket, answer) {
 const medLine = m => `${m.name} ${m.strength} - ${m.times.map(t => SLOT_TIME[t]).join(' & ')}${m.food !== 'any' ? `, ${m.food} food` : ''}, ${m.days} days`;
 
 async function message(pid, kind, to, text) {
-  const result = to ? await sendSms(`+91${to}`, text) : { status: 'not sent', error: 'no number' };
-  db.messages.unshift({ pid, kind, to: to ? `+91 ${to}` : '-', text, at: Date.now(), ...result });
+  const e164 = !to ? '' : String(to).startsWith('+') ? String(to) : `+91${to}`; // family abroad keep their own country code
+  const result = to ? await sendSms(e164, text) : { status: 'not sent', error: 'no number' };
+  db.messages.unshift({ pid, kind, to: to ? e164 : '-', text, at: Date.now(), ...result });
   db.messages.length = Math.min(db.messages.length, 60);
   return result;
 }
@@ -140,7 +150,7 @@ export async function savePrescription(p) {
   const existing = patient(p.phone);
   // familyToken: the private link for the family dashboard. It survives a re-saved prescription, so a link
   // already sent to a son abroad keeps working.
-  const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken() };
+  const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken(), ...(existing?.optedOut && { optedOut: existing.optedOut }) };
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
   const pharmacy = db.settings.pharmacyPhone;
@@ -187,6 +197,10 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
       db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at, status: 'listed' });
       await message(pid, 'family', p.family?.phone, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. Advised hospital or 108. Please check on them now.`);
     } else if (e.kind === 'ticket') db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+    else if (e.kind === 'optout') { // consent withdrawn: no more calls or texts until the clinic turns them back on
+      p.optedOut = { at, how: 'said on a call', words: String(e.text ?? '').slice(0, 200) };
+      for (const j of db.jobs) if (j.pid === pid && ['pending', 'due'].includes(j.status)) { j.status = 'done'; j.error = 'patient asked not to be called'; }
+    }
   }
   // The doctor's answer reached the patient: the doubt is closed.
   if (type === 'answer' && jobId) {
@@ -219,6 +233,7 @@ export function cleanEffects(list) {
       }
       case 'lang': return ['ta', 'hi', 'en'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
+      case 'optout': return { kind: 'optout', text: str(e.text, 200) };
       case 'asha': return str(e.text, 200) ? { kind: 'asha', text: str(e.text, 200) } : null;
       case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
       case 'alert': return { kind: 'alert', flag: e.flag in FLAG_EN ? e.flag : 'other', text: str(e.text, 200) };
@@ -273,14 +288,14 @@ export function summary(now = Date.now()) {
 export async function sendSummary(now = Date.now()) {
   const to = db.settings.doctorPhone;
   const result = await message(null, 'doctor', to, summary(now).text);
-  db.settings.summarySentOn = new Date(now).toDateString();
+  db.settings.summarySentOn = dayKey(now);
   save();
   return { to, ...result };
 }
 // Morning summary is due: 7:30 to noon, once a day, when the doctor's number is set and there are patients.
 export function summaryDue(now = Date.now()) {
-  const d = new Date(now), mins = d.getHours() * 60 + d.getMinutes();
-  return Boolean(db.settings.doctorPhone) && db.patients.length > 0 && mins >= 450 && mins < 720 && db.settings.summarySentOn !== d.toDateString();
+  const d = ist(now), mins = d.h * 60 + d.min; // 7:30 to noon, India time
+  return Boolean(db.settings.doctorPhone) && db.patients.length > 0 && mins >= 450 && mins < 720 && db.settings.summarySentOn !== dayKey(now);
 }
 
 // ---------- the family dashboard ----------
@@ -290,17 +305,16 @@ export function summaryDue(now = Date.now()) {
 // phone numbers or the clinic's settings.
 export const patientByToken = token => (typeof token === 'string' && token.length >= 20 ? db.patients.find(p => p.familyToken === token) : undefined);
 
-const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const SLOT_ORDER = ['morning', 'afternoon', 'night'];
 
 export function familyView(p, now = Date.now()) {
   const today = dayKey(now), doses = db.doses.filter(d => d.pid === p.id);
   const slotOn = (day, slot) => doses.filter(d => d.slot === slot && dayKey(d.at) === day).at(-1); // the latest call that day decides
   const jobFor = slot => db.jobs.filter(j => j.pid === p.id && j.type === 'dose' && j.slot === slot && ['pending', 'due', 'calling'].includes(j.status) && dayKey(j.at) === today).sort((a, b) => a.at - b.at)[0];
-  const startOfDay = new Date(now); startOfDay.setHours(0, 0, 0, 0);
+  const today0 = ist(now), startOfDay = istAt(today0.y, today0.m, today0.d);
   const slots = SLOT_ORDER.filter(slot => medsFor(p, slot, now).length).map(slot => {
     const meds = medsFor(p, slot, now), d = slotOn(today, slot), job = jobFor(slot);
-    const at = new Date(startOfDay); at.setHours(SLOT_HOUR[slot]);
+    const at = new Date(startOfDay + SLOT_HOUR[slot] * 3600_000);
     // before_start: the prescription began after this time today. no_call: the time passed and no call was made.
     const state = d ? d.status : job?.status === 'calling' ? 'calling' : at.getTime() > now || job ? 'due' : at.getTime() < (p.savedAt ?? 0) ? 'before_start' : 'no_call';
     return {
@@ -362,4 +376,12 @@ export async function sendFamilyLink(p, url) {
   const r = await message(p.id, 'family', p.family.phone, `CareRing: ${p.doctor} has started ${p.name}'s tablet calls. See each day's tablets here: ${url}`);
   save();
   return r;
+}
+
+// The clinic turns calls back on (the patient agreed again, in person or on the phone).
+export function setCalls(p, enabled, by = 'clinic') {
+  if (enabled) { delete p.optedOut; p.consent = { at: Date.now(), by }; activeSlots(p).forEach(slot => scheduleDose(p.id, slot)); }
+  else { p.optedOut = { at: Date.now(), how: `turned off by ${by}` }; for (const j of db.jobs) if (j.pid === p.id && ['pending', 'due'].includes(j.status)) { j.status = 'done'; j.error = 'calls turned off'; } }
+  save();
+  return { optedOut: Boolean(p.optedOut) };
 }

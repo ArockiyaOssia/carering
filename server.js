@@ -7,13 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
+import { loadDenoise } from './denoise.js';
 import { tts, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource } from './phone.js';
-import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink } from './store.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls } from './store.js';
 import { SLOTS, medsFor } from './public/core.js';
 
 setIntroSource(() => db.intro ?? null);
+loadDenoise(); // Quail model ready before the first call (downloads once on a fresh server)
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
+// A restart or deploy mid-call leaves its job "calling" for ever (the scheduler only picks up pending jobs):
+// treat it as failed, which still books tomorrow's dose call.
+for (const j of db.jobs.filter(j => j.status === 'calling')) callFailed(j, 'server restarted during the call');
 // Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => flush().finally(() => process.exit(0)));
 
@@ -61,13 +66,16 @@ const publicBase = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_
 
 // The doctor's approved prescription, from the browser: validate everything before it is stored.
 const MOBILE = /^[6-9]\d{9}$/;
+// A family member can live abroad: an Indian mobile, or any number in E.164 (+1..., +44...).
+const ANY_PHONE = v => MOBILE.test(v) || /^\+[1-9]\d{7,14}$/.test(v);
+const cleanPhone = v => String(v ?? '').replace(/[\s()-]/g, '');
 function checkPrescription(b) {
   const p = b?.patient ?? {}, meds = b?.plan?.medicines;
   if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi', 'en'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
   const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
   return {
     name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',
-    family: { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: MOBILE.test(String(p.family?.phone)) ? String(p.family.phone) : '' },
+    family: { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: ANY_PHONE(cleanPhone(p.family?.phone)) ? cleanPhone(p.family?.phone) : '' },
     plan: {
       medicines: meds.slice(0, 12).map(m => ({ name: str(m.name, 40), strength: str(m.strength, 20), times: (m.times ?? []).filter(t => SLOTS.includes(t)), food: ['before', 'after', 'any'].includes(m.food) ? m.food : 'any', days: Number(m.days) || 0, colour: str(m.colour, 12), shape: str(m.shape, 12) })),
       warnings: (b.plan.warnings ?? []).slice(0, 8).map(w => str(w, 40)).filter(Boolean),
@@ -96,7 +104,8 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
 setInterval(async () => {
   if (summaryDue()) await sendSummary().catch(e => console.warn(`summary not sent: ${e.message}`));
   for (const j of dueJobs()) {
-    if (courseOver(j)) { j.status = 'done'; j.error = 'course finished'; save(); continue; } // booked before the tablets ran out
+    if (courseOver(j)) { j.status = 'done'; j.error = 'course finished'; save(); continue; }
+    if (patient(j.pid)?.optedOut) { j.status = 'done'; j.error = 'patient asked not to be called'; save(); continue; } // booked before the tablets ran out
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
     j.status = 'calling'; save();
     const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id, j.answer);
@@ -189,6 +198,11 @@ async function route(req, res, url) {
     if (!p) return send(res, 404, { error: 'unknown patient' });
     return send(res, 200, { vars: setVars(p, (await readJson(req)).vars) });
   }
+  // On a hosted server without CLINIC_PIN, anyone with the link could change the doctor's number or the voice patients
+  // hear: those stay read-only until a PIN is set.
+  if (process.env.RENDER && !PIN && ((req.method === 'POST' && ['/api/settings', '/api/intro'].includes(pathname)) || (req.method === 'DELETE' && pathname === '/api/intro') || /^\/api\/patients\/\d{10}\/calls$/.test(pathname))) return send(res, 403, { error: 'Set CLINIC_PIN on the server to change settings' });
+  const callsRoute = pathname.match(/^\/api\/patients\/(\d{10})\/calls$/);
+  if (callsRoute && req.method === 'POST') { const p = patient(callsRoute[1]); if (!p) return send(res, 404, { error: 'unknown patient' }); return send(res, 200, setCalls(p, (await readJson(req)).enabled === true)); }
   if (req.method === 'POST' && pathname === '/api/settings') {
     const b = await readJson(req); // only the numbers that were sent change
     for (const [key, who] of [['pharmacyPhone', 'Pharmacy'], ['doctorPhone', 'Doctor']]) {

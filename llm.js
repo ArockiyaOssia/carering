@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import { classify as classifyKey, keysFor, pool } from './keys.js';
 
 const CLAUDE_MODEL = 'claude-opus-5-5';
 const PROVIDERS = {
@@ -19,8 +20,8 @@ const PROVIDERS = {
 const ORDER = { parse: ['groq', 'cerebras', 'gemini', 'openrouter', 'sarvam'], doubt: ['groq', 'cerebras', 'gemini', 'sarvam', 'openrouter'], call: ['sarvam'] };
 
 // GROQ_KEY, GROQ_KEY_2, GROQ_KEY_3 ... (any numbered suffix)
-const keysFor = env => Object.keys(process.env).filter(k => k === env || new RegExp(`^${env}_\\d+$`).test(k)).sort().map(k => process.env[k]).filter(Boolean);
-const available = task => ORDER[task].filter(id => keysFor(PROVIDERS[id].env).length);
+// Keys round robin (keys.js): one out of credit, revoked or rate limited is skipped at once for the next.
+const available = task => ORDER[task].filter(id => keysFor(PROVIDERS[id].env).length && !pool(PROVIDERS[id].env).allOut());
 export const llmName = () => (process.env.ANTHROPIC_API_KEY ? 'Claude' : PROVIDERS[available('parse')[0]]?.name ?? null);
 
 let client;
@@ -69,7 +70,7 @@ const PLAN_JSON = `Reply with only a JSON object of this shape, nothing else:
 {"patient_name": "", "age": 0, "patient_phone": "", "language": "", "gender": "", "family_name": "", "family_relation": "", "family_phone": "", "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "colour": "", "shape": "", "uncertain": []}], "warnings": []}`;
 
 const LANG_NAME = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
-const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'their name, politely' : p.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)');
+const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'their name, politely' : p.gender === 'M' ? 'சார் (sir)' : 'மேடம் (madam)');
 // How people really talk on the phone in India: code-mixed, not textbook. English words everyone uses
 // (tablet, colour, sugar, BP, doctor, morning, night, food, OK) stay English but are written in the
 // patient's script, because the voice reads that script; only medicine names stay in English letters.
@@ -93,20 +94,18 @@ Write answer as ${spokenStyle(lang)}: at most two sentences of under 15 words ea
 Approved plan (JSON): ${JSON.stringify(plan)}`;
 }
 
-const nextKey = {}; // per provider: which key to try first, so load spreads across keys
 
 // OpenAI-compatible chat call, provider by provider. 429/401/403 tries the provider's next key;
 // any other failure (or a stall: 12 s, or the provider's own timeout) moves on to the next provider. Returns [parsed JSON, provider name].
 async function chatJson(task, system, user, schema) {
   const errors = [];
   for (const id of available(task)) {
-    const p = PROVIDERS[id], keys = keysFor(p.env);
-    for (let i = 0; i < keys.length; i++) {
-      const k = ((nextKey[id] ?? 0) + i) % keys.length;
+    const p = PROVIDERS[id], keys = pool(p.env);
+    for (const key of keys.order()) {
       try {
         const r = await fetch(p.url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...(p.header ? { [p.header]: keys[k] } : { authorization: `Bearer ${keys[k]}` }) },
+          headers: { 'content-type': 'application/json', ...(p.header ? { [p.header]: key } : { authorization: `Bearer ${key}` }) },
           body: JSON.stringify({
             model: p.model,
             temperature: 0.1,
@@ -116,13 +115,16 @@ async function chatJson(task, system, user, schema) {
           }),
           signal: AbortSignal.timeout(p.timeout ?? 12_000),
         });
-        if ([401, 402, 403, 429].includes(r.status)) { errors.push(`${p.name} key ${k + 1}: ${r.status}`); continue; }
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) {
+          const body = await r.text().catch(() => ''), why = classifyKey({ status: r.status, text: body });
+          if (why) { keys.report(key, why); errors.push(`${p.name}: ${why}`); continue; } // next key, no wait
+          throw new Error(`HTTP ${r.status}`);
+        }
         const j = await r.json();
         const text = String(j.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '');
         const m = text.match(/\{[\s\S]*\}/);
         if (!m) throw new Error('no JSON in reply');
-        nextKey[id] = (k + 1) % keys.length;
+        keys.ok(key);
         return [JSON.parse(m[0]), p.name];
       } catch (e) {
         errors.push(`${p.name}: ${e.message}`);
@@ -300,7 +302,6 @@ export async function converse({ patient, plan, goal, history, utterance }) {
 // Sarvam-105B only (made for Indian languages, code-mix, ~0.3 s; no Groq). A provider that refuses for
 // billing or auth is skipped for 10 minutes. The reply is handed to onSentence one sentence at a time, while
 // the model is still writing, so the voice starts ~1 s sooner than waiting for a whole JSON answer.
-const parkedUntil = {};
 const SENTENCE_END = /([.?!।]+)(\s+|$)/;
 export function parseTurnLines(text) {
   const lines = String(text).replace(/<think>[\s\S]*?(<\/think>|$)/g, '').split('\n').map(l => l.trim());
@@ -321,7 +322,7 @@ async function* streamChat(p, key, system, user) {
     body: JSON.stringify({ model: p.model, stream: true, temperature: 0.2, max_tokens: 300, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], ...(p.effort && { reasoning_effort: 'low' }), ...(p.noReasoning && { reasoning_effort: null }) }),
     signal: AbortSignal.timeout(8000),
   });
-  if (!r.ok) throw Object.assign(new Error(`${p.name} ${r.status}`), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(`${p.name} ${r.status}`), { status: r.status, body: (await r.text().catch(() => '')).slice(0, 300) });
   const dec = new TextDecoder(); let buf = '';
   for await (const chunk of r.body) {
     buf += dec.decode(chunk, { stream: true });
@@ -338,10 +339,9 @@ export async function converseStream({ patient, plan, goal, history, utterance }
   const system = `${callSystemPrompt({ patient, plan, goal })}\n\n${TURN_LINES}`;
   const user = `Conversation so far:\n${convo}\n\nThe patient just said: "${utterance}"`;
   const errors = [];
-  for (const id of ORDER.call.filter(id => keysFor(PROVIDERS[id].env).length && (parkedUntil[id] ?? 0) < Date.now())) {
-    const p = PROVIDERS[id], keys = keysFor(p.env);
-    for (let i = 0; i < keys.length; i++) {
-      const k = ((nextKey[id] ?? 0) + i) % keys.length;
+  for (const id of ORDER.call.filter(id => keysFor(PROVIDERS[id].env).length)) {
+    const p = PROVIDERS[id], keys = pool(p.env);
+    for (const key of keys.order()) {
       let text = '', said = 0, spoke = false;
       // Speak each finished sentence of line 2 as soon as it is written.
       const flush = (final = false) => {
@@ -369,16 +369,17 @@ export async function converseStream({ patient, plan, goal, history, utterance }
         }
       };
       try {
-        for await (const piece of streamChat(p, keys[k], system, user)) { text += piece; if (!text.includes('<think>') || text.includes('</think>')) flush(); }
+        for await (const piece of streamChat(p, key, system, user)) { text += piece; if (!text.includes('<think>') || text.includes('</think>')) flush(); }
         text = text.replace(/<think>[\s\S]*?<\/think>/g, '');
         flush(true);
-        nextKey[id] = (k + 1) % keys.length;
+        keys.ok(key);
         return { ...parseTurnLines(text), source: p.name, streamed: spoke };
       } catch (e) {
         errors.push(e.message);
         if (spoke) return { ...parseTurnLines(text), source: p.name, streamed: true }; // half a reply is already playing
-        if ([401, 402, 403].includes(e.status) && i === keys.length - 1) parkedUntil[id] = Date.now() + 10 * 60_000;
-        if (![401, 402, 403, 429].includes(e.status)) break;
+        const why = classifyKey({ status: e.status, text: `${e.body ?? ''} ${e.message}` });
+        if (!why) break; // not the key's fault: another key would fail the same way
+        keys.report(key, why); // spent key out, the next one right away
       }
     }
   }
