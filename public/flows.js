@@ -6,12 +6,13 @@
 // step(session, input) -> { say: [{text, en, lang} | {system}], listen, end, effects, llm }
 //   input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'} | {type:'llm', intent, reply, ...}
 //   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
-import { classify, line, infoRequest, medMentions, timesSaid, langChoice, FLAG_EN } from './core.js';
+import { classify, line, infoRequest, medMentions, timesSaid, langChoice, medsFor, FLAG_EN } from './core.js';
 
 // answer: for type 'answer', the doctor's reply to a patient's doubt, already in the patient's language { text, en, lang }.
-export function startCall({ type, p, slot = null, retry = false, answer = null }) {
-  const meds = type === 'dose' ? p.plan.medicines.filter(m => m.times.includes(slot)) : p.plan.medicines;
-  return { type, p: { ...p }, slot, retry, answer, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
+// intro: version of the doctor's recorded voice intro, played at the start of the explain call (null: none).
+export function startCall({ type, p, slot = null, retry = false, answer = null, intro = null, at = Date.now() }) {
+  const meds = type === 'dose' ? medsFor(p, slot, at) : p.plan.medicines; // a finished course is not asked about
+  return { type, p: { ...p }, slot, retry, answer, intro, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
 }
 
 const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
@@ -145,6 +146,8 @@ export function step(s, input) {
 
   // ----- start -----
   if (s.phase === 'new') {
+    // The doctor's own recorded voice first: patients trust a voice they know and stay on the line.
+    if (s.type === 'explain' && s.intro) out.say.push({ audio: 'intro', en: `${s.p.doctor}'s recorded message` });
     if (s.type === 'explain' && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
     if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
     if (s.type === 'answer') { // the doctor's answer to an earlier doubt, then "any other doubt?"

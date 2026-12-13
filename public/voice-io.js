@@ -56,6 +56,12 @@ export class Mic {
     return true;
   }
 
+  // Record until stop() is called, pauses included (the doctor's voice intro). stop() returns a WAV Blob.
+  record() {
+    this.capture = { frames: [], speech: 0, n: 0 };
+    return () => { const c = this.capture; this.capture = null; return encodeWav(concat(c?.frames ?? [])); };
+  }
+
   // Wait for one utterance. onEnd(null) on silence, else onEnd({ wav, snrDb }). Returns a cancel function.
   listen({ timeoutMs, onStart, onEnd }) {
     let timer, done = false;

@@ -43,6 +43,7 @@ async function twiml(session, out) {
   let audio = '';
   for (const l of out.say) {
     if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
+    if (l.audio === 'intro') { session.lines.push({ who: 'agent', text: l.en }); audio += `<Play>${xml(`${base}/intro.wav?v=${s.intro}`)}</Play>`; continue; }
     session.lines.push({ who: 'agent', text: l.text, en: l.en });
     try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch { audio += session.via === 'plivo' ? `<Speak>${xml(l.en)}</Speak>` : `<Say>${xml(l.en)}</Say>`; }
   }
@@ -93,10 +94,10 @@ export async function sendSms(to, body) {
   }
 }
 
-export async function placeCall(base, { p, type, slot, retry, answer }, onDone) {
+export async function placeCall(base, { p, type, slot, retry, answer, intro }, onDone) {
   const via = phoneProvider() === 'Plivo' ? 'plivo' : 'twilio';
   const id = randomUUID();
-  const s = startCall({ type, p, slot, retry, answer });
+  const s = startCall({ type, p, slot, retry, answer, intro });
   const session = { id, via, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
   // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.

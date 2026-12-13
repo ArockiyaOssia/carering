@@ -147,6 +147,20 @@ assert.ok(allLines(startCall({ type: 'answer', p: saroja, answer })).some(l => l
 const { noAnswer } = await import('./public/flows.js');
 assert.equal(noAnswer(startCall({ type: 'answer', p: saroja, answer })).effects[0].kind, 'asha');
 
+// The doctor's recorded intro opens the explain call, before the language question; dose calls never play it.
+out = step(startCall({ type: 'explain', p: saroja, intro: 123 }), { type: 'start' });
+assert.equal(out.say[0].audio, 'intro');
+assert.ok(!step(startCall({ type: 'explain', p: saroja }), { type: 'start' }).say.some(l => l.audio));
+assert.ok(!step(dose({ intro: 123 }), { type: 'start' }).say.some(l => l.audio));
+
+// A finished course is not called about: a 5-day tablet drops out of the morning call on day 6.
+const { medsFor, activeSlots, DAY_MS } = await import('./public/core.js');
+const shortCourse = { ...saroja, savedAt: Date.now() - 6 * DAY_MS, plan: { medicines: [{ ...meds[0], days: 5 }, { ...meds[1], days: 90 }], warnings: [] } };
+assert.deepEqual(medsFor(shortCourse, 'morning').map(m => m.name), ['Telma']);
+assert.deepEqual(startCall({ type: 'dose', p: shortCourse, slot: 'morning' }).meds.map(m => m.name), ['Telma']);
+assert.deepEqual(activeSlots(shortCourse), ['morning']); // Glycomet's night dose is over
+assert.deepEqual(medsFor({ ...shortCourse, savedAt: Date.now() }, 'night').map(m => m.name), ['Glycomet']);
+
 console.log('all checks passed');
 
 // Twilio signature check against the documented test vector.
@@ -172,7 +186,7 @@ process.env.CARERING_DB = `${mkdtempSync(`${tmpdir()}/carering-test-`)}/db.json`
 const store = await import('./store.js');
 const { cleanEffects } = store;
 // Reset on the shared demo clears only the given patients and everything about them.
-store.db.patients.push({ id: 'a' }, { id: 'b' });
+store.db.patients.push({ id: 'a' }, { id: 'b', savedAt: Date.now(), plan: { medicines: [{ name: 'Glycomet', times: ['morning'], days: 90 }] } });
 store.db.jobs.push({ pid: 'a', type: 'dose' }, { pid: 'b', type: 'dose' });
 store.reset(['a']);
 assert.deepEqual([store.db.patients.map(p => p.id), store.db.jobs.map(j => j.pid)], [['b'], ['b']]);
@@ -188,6 +202,24 @@ const old = { pid: 'b', question: 'q', status: 'open' };
 store.db.tickets.push(old);
 store.answerTicket(old, { text: 'x', en: 'x', lang: 'en' });
 assert.ok(old.id && store.db.jobs.some(j => j.type === 'answer' && j.ticket === old.id));
+// Dose calls stop once every tablet at that time has finished its course.
+store.db.patients.push({ id: 'c', name: 'Ravi', savedAt: Date.now() - 4.5 * 86_400_000, plan: { medicines: [{ name: 'Azithromycin', times: ['night'], days: 5 }] } });
+assert.ok(store.scheduleDose('c', 'night', Date.now() - 4.5 * 86_400_000 + 3_600_000)); // early on: booked
+assert.equal(store.scheduleDose('c', 'night', Date.now() + 86_400_000), null); // after day 5: not booked
+assert.ok(store.courseOver({ type: 'dose', pid: 'c', slot: 'night', at: Date.now() + 86_400_000 }));
+assert.ok(!store.courseOver({ type: 'dose', pid: 'b', slot: 'morning', at: Date.now() }));
+// The doctor's summary: red alerts first, then missed doses; healthy patients are left out.
+store.db.patients.push({ id: 'd', name: 'Lakshmi', teach: 'passed', savedAt: Date.now(), plan: { medicines: [{ name: 'Telma', times: ['morning'], days: 90 }] } });
+store.db.alerts.push({ pid: 'c', flag: 'chest', text: 'nenju vali', at: Date.now() });
+store.db.doses.push({ pid: 'b', status: 'missed', at: Date.now() }, { pid: 'b', status: 'missed', at: Date.now() });
+const sum = store.summary();
+assert.deepEqual(sum.patients.map(r => r.pid), ['c', 'b']);
+assert.equal(sum.patients[0].pid, 'c');
+assert.ok(sum.patients[0].reasons[0].includes('chest pain') && !sum.patients[0].reasons.some(r => r.includes('Azithromycin'))); // short course: no renewal nag
+assert.ok(!sum.patients.some(r => r.pid === 'd'));
+assert.ok(sum.text.startsWith('CareRing') && sum.text.includes('1. Ravi'), sum.text);
+store.db.settings.doctorPhone = '';
+assert.ok(!store.summaryDue());
 store.reset();
 assert.equal(store.db.patients.length, 0);
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.

@@ -1,7 +1,7 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
 // 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
 // When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN } from './core.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, activeSlots } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 
@@ -22,6 +22,7 @@ const post = (url, body) => fetch(url, { method: 'POST', headers: { 'content-typ
 
 let S = { config: {}, settings: {}, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [], live: [] };
 const cfg = () => S.config ?? {};
+let recording = null; // the doctor's voice intro being recorded: { stop, timer }
 const patient = id => S.patients.find(p => p.id === id);
 
 async function refresh() {
@@ -82,8 +83,11 @@ async function speakSarvam(text, lang, bargeIn) {
   const r = await post('/api/tts', { text, lang });
   if (!r.ok) throw new Error(`tts ${r.status}`);
   const { id } = await r.json();
+  return playAudio(`/tts/${id}.mp3`, bargeIn);
+}
+function playAudio(url, bargeIn) {
   return new Promise((resolve, reject) => {
-    const a = new Audio(`/tts/${id}.mp3`);
+    const a = new Audio(url);
     let off = null;
     const done = result => { off?.(); mic.strict = false; resolve(result); };
     a.onended = () => done('done');
@@ -539,15 +543,25 @@ function renderFollowups() {
   } else if (!$('#live').dataset.note) $('#live').hidden = true;
 
   const nameOf = pid => esc(patient(pid)?.name ?? '?');
-  $('#patients').innerHTML = S.patients.map(p => {
+  // The doctor's summary: who needs a look today, worst first. Patient cards follow the same order.
+  const sum = S.summary ?? { patients: [] }, rank = new Map(sum.patients.map((r, i) => [r.pid, i]));
+  $('#today').innerHTML = sum.patients.slice(0, 6).map(r => `<li><a href="#pc-${esc(r.pid)}"><b>${esc(r.name)}</b></a> <span class="why">${r.reasons.map(x => x.startsWith('red alert') ? `<b>${esc(x)}</b>` : esc(x)).join(' · ')}</span></li>`).join('')
+    + (sum.patients.length > 6 ? `<li class="empty">+${sum.patients.length - 6} more below</li>` : '')
+    || `<li class="empty">${S.patients.length ? 'All patients on track: no alerts, missed doses or open doubts.' : 'Nothing yet. Patients appear here once their calls start.'}</li>`;
+  if (document.activeElement !== $('#doctorPhone') && !$('#doctorPhone').value && S.settings?.doctorPhone) $('#doctorPhone').value = S.settings.doctorPhone;
+  const hasIntro = Boolean(S.settings?.introAt);
+  $('#introPlay').hidden = $('#introDel').hidden = !hasIntro || Boolean(recording);
+  if (!recording) $('#introRec').textContent = hasIntro ? 'Record again' : 'Record';
+  const ordered = [...S.patients].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
+  $('#patients').innerHTML = ordered.map(p => {
     const s = stats(p.id);
     const due = S.jobs.filter(j => j.pid === p.id && j.status === 'due');
     const next = S.jobs.find(j => j.pid === p.id && j.status === 'pending');
-    const slots = SLOTS.filter(x => p.plan.medicines.some(m => m.times.includes(x)));
+    const slots = activeSlots(p); // finished courses get no dose call
     const calls = S.calls.filter(c => c.pid === p.id).slice(0, 5);
     const verb = cfg().phone ? 'Call now' : 'Simulate';
-    return `<article class="pcard">
-      <div class="pcard-head"><b>${esc(p.name)}</b><span class="sub">${LANG_NAME[p.lang]}${p.age ? ` · ${p.age}` : ''} · +91 ${esc(p.phone)}</span><span class="tag ${esc(p.teach.replace(' ', '_'))}">${p.teach === 'passed' ? 'understood' : esc(p.teach)}</span></div>
+    return `<article class="pcard" id="pc-${esc(p.id)}">
+      <div class="pcard-head"><b>${esc(p.name)}</b>${slots.length ? '' : '<span class="tag passed">course finished</span>'}<span class="sub">${LANG_NAME[p.lang]}${p.age ? ` · ${p.age}` : ''} · +91 ${esc(p.phone)}</span><span class="tag ${esc(p.teach.replace(' ', '_'))}">${p.teach === 'passed' ? 'understood' : esc(p.teach)}</span></div>
       <div class="pcard-meds">${p.plan.medicines.map(m => `<span class="medchip"><i style="background:${COLOURS[m.colour] ? m.colour : '#fff'}"></i>${esc(m.name)} · ${m.times.map(t => SLOT_TIME[t]).join(', ')}${leftNote(daysLeft(p, m))}</span>`).join('')}</div>
       <div class="pcard-stats"><span>Doses <span class="strip">${s.doses.slice(-10).map(d => `<span class="dose ${d.status}" title="${esc(SLOT_TIME[d.slot] ?? '')} dose: ${d.status}, ${clock(d.at)}">${DOSE_ICON[d.status]}</span>`).join('') || '–'}</span></span>
         <span>Adherence <b>${s.adherence == null ? '–' : `${s.adherence}%`}</b></span><span>Missed in a row <b>${s.streak}</b></span>
@@ -602,6 +616,41 @@ $('#resetBtn').onclick = async () => {
   try { localStorage.removeItem(MINE); } catch { /* nothing kept */ }
   refresh();
 };
+
+// The doctor's mobile for the morning summary, and "text it now".
+$('#doctorPhone').addEventListener('change', async e => {
+  const r = await post('/api/settings', { doctorPhone: e.target.value.trim() });
+  note('#todayNote', r.ok ? (e.target.value.trim() ? 'Saved. The summary comes every morning at 7:30.' : 'Morning summary turned off.') : (await r.json()).error, r.ok ? 'ok' : 'warn');
+});
+$('#summarySend').onclick = async () => {
+  const r = await post('/api/summary/send', {});
+  const j = await r.json().catch(() => ({}));
+  const ok = r.ok && !['failed', 'not sent'].includes(j.status);
+  note('#todayNote', !r.ok ? j.error : ok ? `Texted to +91 ${j.to}.` : `Not sent (${j.error}). It is in Messages sent below.`, ok ? 'ok' : 'warn');
+  refresh();
+};
+
+// The doctor records a short intro in their own voice; it opens every explain call.
+$('#introRec').onclick = async () => {
+  if (recording) { // stop and upload
+    clearTimeout(recording.timer);
+    const wav = recording.stop();
+    recording = null;
+    $('#introRec').classList.remove('recording');
+    note('#introNote', 'Saving…');
+    const r = await fetch('/api/intro', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
+    note('#introNote', r.ok ? 'Saved. Patients hear it at the start of their first call.' : (await r.json()).error, r.ok ? 'ok' : 'warn');
+    return refresh();
+  }
+  try { await mic.start(); } catch (e) { return note('#introNote', `Microphone unavailable: ${e.message}`, 'warn'); }
+  recording = { stop: mic.record(), timer: setTimeout(() => recording && $('#introRec').click(), 15_000) };
+  $('#introRec').textContent = 'Stop and save';
+  $('#introRec').classList.add('recording');
+  $('#introPlay').hidden = $('#introDel').hidden = true;
+  note('#introNote', 'Recording… speak now (stops by itself after 15 seconds).');
+};
+$('#introPlay').onclick = () => new Audio(`/intro.wav?v=${S.settings?.introAt}`).play();
+$('#introDel').onclick = async () => { await fetch('/api/intro', { method: 'DELETE' }); note('#introNote', 'Removed.'); refresh(); };
 
 // The doctor answers a doubt by voice (Wispr Flow types into the box, or the mic button).
 // CareRing puts it into the patient's language, the doctor checks exactly what the patient will hear,
@@ -746,6 +795,14 @@ async function agentSays(call, p, text, en, bargeIn = false, lang = p.lang) {
 async function sayAll(call, p, items, bargeIn = false) {
   for (const l of items) {
     if (l.system) { addLine(call, 'system', l.system); continue; }
+    if (l.audio === 'intro') { // the doctor's own recorded voice
+      addLine(call, 'agent', `🎙 ${l.en}`);
+      $('#simScreen').classList.add('speaking');
+      const r = await playAudio(`/intro.wav?v=${S.settings?.introAt}`, bargeIn).catch(() => 'done').finally(() => $('#simScreen').classList.remove('speaking'));
+      if (r === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
+      await wait(300);
+      continue;
+    }
     if (await agentSays(call, p, l.text, l.en, bargeIn, l.lang ?? p.lang) === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
     await wait(150); // natural pause between sentences
   }
@@ -771,7 +828,7 @@ async function report(call, s, out, jobId = null) {
 
 // Every call type runs the shared engine in flows.js: clear replies by rules, everything else through the LLM.
 async function runSimCall(p, type, slot = null, retry = false, jobId = null, answer = null) {
-  const s = startCall({ type, p, slot, retry, answer });
+  const s = startCall({ type, p, slot, retry, answer, intro: S.settings?.introAt ?? null });
   prewarm(allLines(s));
   const call = openSim(p, callName({ type, slot, retry }));
   if (type === 'doubt') { simUI('waiting'); addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`); await wait(3000); }

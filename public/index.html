@@ -91,6 +91,18 @@
     <!-- 2. Follow-ups: what the calls found -->
     <section id="view-followups" class="view" role="tabpanel" aria-labelledby="tab-followups" hidden>
       <div id="kpis" class="kpis"></div>
+      <section class="card today" aria-labelledby="todayTitle">
+        <div class="today-head">
+          <h2 id="todayTitle" class="section">Needs your attention today</h2>
+          <div class="today-send">
+            <label for="doctorPhone">Text this to me every morning at 7:30</label>
+            <input id="doctorPhone" inputmode="numeric" maxlength="10" placeholder="Your 10-digit mobile">
+            <button id="summarySend" class="ghost tiny" type="button">Text it now</button>
+          </div>
+        </div>
+        <ol id="today" class="today-list"></ol>
+        <p id="todayNote" class="note" role="status"></p>
+      </section>
       <div id="live" class="live-banner" hidden aria-live="polite"></div>
       <div class="fu-grid">
         <div>
@@ -98,6 +110,16 @@
           <div id="patients" class="patients"></div>
         </div>
         <aside>
+          <h2 class="section">Your voice on the first call</h2>
+          <div class="card intro-card">
+            <p class="sub small">Patients pick up for a voice they know. Record 5 to 15 seconds in your own words, for example: "Vanakkam, I am Dr. Meena. My clinic will call you about your tablets. Please listen carefully."</p>
+            <div class="row">
+              <button id="introRec" class="primary tiny" type="button">Record</button>
+              <button id="introPlay" class="ghost tiny" type="button" hidden>Play</button>
+              <button id="introDel" class="link small" type="button" hidden>Remove</button>
+            </div>
+            <p id="introNote" class="note" role="status"></p>
+          </div>
           <h2 class="section">Red alerts</h2><ul id="alerts" class="list"></ul>
           <h2 class="section">Doubts for the doctor</h2><ul id="tickets" class="list"></ul>
           <h2 class="section">Coming up</h2><ul id="jobs" class="list"></ul>
