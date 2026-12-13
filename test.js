@@ -124,7 +124,7 @@ assert.ok(step(call, { type: 'start' }).say[0].text.startsWith("It's your mornin
 out = step(call, sp('எடுத்துட்டேன்'));
 assert.ok(call.p.lang === 'ta' && out.end === 'taken' && out.say.at(-1).lang === 'ta');
 const { langChoice } = await import('./public/core.js');
-assert.deepEqual(['யாரு?', 'कौन?', 'Who is this?', 'hello', 'இங்கிலீஷ்ல பேசுங்க', 'இந்தியா'].map(t => langChoice(t)), ['ta', 'hi', 'en', '', 'en', 'ta']);
+assert.deepEqual(['யாரு?', 'कौन?', 'Who is this?', 'hello', 'இங்கிலீஷ்ல பேசுங்க', 'இந்தியா', 'I didn't say Tamil. I said Hindi', 'Hindi illa, Tamil la pesunga'].map(t => langChoice(t)), ['ta', 'hi', 'en', '', 'en', 'ta', 'hi', 'ta']);
 
 // Free-form replies go to the LLM; the engine acts on its reading and asks its question again.
 const { drive } = await import('./public/flows.js');

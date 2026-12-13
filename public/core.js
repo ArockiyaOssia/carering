@@ -507,7 +507,12 @@ export function timesSaid(text) {
 // A language the patient asks for by name, in any script ("Tamil la pesunga", "इंग्लिश में", "speak English").
 // Stems, so suffixed forms count too: தமிழ்ல, தமிழில, இங்கிலீஷ்ல, अंग्रेज़ी में.
 const LANG_WORDS = [['en', /english|inglish|இங்கிலீஷ|ஆங்கில|इंग्लिश|अंग्रेज/i], ['ta', /tamil|thamizh|தமிழ|तमिल/i], ['hi', /hindi|ஹிந்தி|இந்தி(?!ய)|हिंदी|हिन्दी/i]]; // இந்தியா is India
-export const langAsked = (text = '') => LANG_WORDS.find(([, re]) => re.test(text))?.[0] ?? '';
+// The last one named wins: "I didn't say Tamil, I said Hindi" is Hindi.
+export function langAsked(text = '') {
+  let best = '', at = -1;
+  for (const [lang, re] of LANG_WORDS) for (const m of text.matchAll(new RegExp(re.source, 'gi'))) if (m.index > at) { best = lang; at = m.index; }
+  return best;
+}
 // The language of the script a reply is written in (speech-to-text writes Tamil and Hindi in their own scripts).
 export const langOfScript = (text = '') => (/[஀-௿]/.test(text) ? 'ta' : /[ऀ-ॿ]/.test(text) ? 'hi' : /[a-z]/i.test(text) ? 'en' : '');
 // Just picking up the phone ("hello?", "yes") says nothing about the language.
