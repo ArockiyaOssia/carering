@@ -1,0 +1,261 @@
+// Checks for the phone-line voice: fades, backchannels, the provider chain, and whole streamed calls
+// over a fake Plivo media socket (no network, no keys). Run: npm test
+import assert from 'node:assert/strict';
+import { FRAME_BYTES, PlaybackClock, cutFade, fadeOut, frames, rms, tailPeak, wavToPcm, pcmToWav } from './audio.js';
+import { isBackchannel } from './public/core.js';
+import { startCall } from './public/flows.js';
+import { StreamCall, TUNING } from './stream.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const tone = (ms, amp = 8000, hz = 220) => { const n = Math.round(16 * ms), b = Buffer.alloc(n * 2); for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(amp * Math.sin(2 * Math.PI * hz * i / 16000)), i * 2); return b; };
+const quiet = ms => Buffer.alloc(Math.round(16 * ms) * 2);
+
+// ---------- audio ----------
+assert.equal(frames(tone(100)).length, 5);
+assert.equal(frames(tone(100))[0].length, FRAME_BYTES);
+const faded = fadeOut(tone(60, 10000), 50);
+assert.equal(faded.length, 800 * 2); // 50 ms at 16 kHz
+assert.ok(tailPeak(faded, 2) < 200, 'a fade ends at silence');
+assert.equal(cutFade(quiet(20), tone(60)), null, 'no fade frame when the cut lands in a pause');
+assert.ok(cutFade(tone(20), null).length === 1600, 'a mirrored fade when nothing follows');
+assert.ok(Math.abs(rms(tone(100, 16384)) - 0.3535) < 0.01);
+assert.deepEqual(wavToPcm(pcmToWav(tone(20))), tone(20));
+let t = 1000;
+const clock = new PlaybackClock({ leadMs: 40, now: () => t });
+clock.beforeFrame(0);
+assert.equal(clock.afterFrame(20), 0); // inside the lead: send the next frame at once
+clock.beforeFrame(0);
+assert.equal(clock.afterFrame(20), 0);
+clock.beforeFrame(0);
+assert.equal(clock.afterFrame(20), 20); // 60 ms queued, 40 ms lead: wait one frame
+t += 500; clock.beforeFrame(0); // the carrier ran dry: a new stretch starts
+assert.equal(clock.bufferedMs(), 0);
+
+// ---------- backchannels ----------
+for (const s of ['haan', 'हाँ जी', 'ஆமா', 'ம்ம்', 'ok ok', 'சரி']) assert.ok(isBackchannel(s), s);
+for (const s of ['ruko', 'kya?', 'hello?', 'எடுத்துட்டேன்', 'haan maine le li', 'wait', 'நெஞ்சு வலி']) assert.ok(!isBackchannel(s), s);
+
+// ---------- provider chain ----------
+// Sarvam out of credits: one 402, then ElevenLabs; Sarvam is skipped for the next lines.
+Object.assign(process.env, { SARVAM_API_KEY: 's', ELEVENLABS_API_KEY: 'e1', ELEVENLABS_API_KEY_2: 'e2', GROQ_KEY: 'g' });
+const { mkdtempSync } = await import('node:fs');
+const calls = [];
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url);
+  calls.push(u.split('/')[2] + (init.headers?.['xi-api-key'] ? `:${init.headers['xi-api-key']}` : ''));
+  if (u.includes('sarvam')) return new Response('{"error":{"message":"No credits available."}}', { status: 402 });
+  if (u.includes('elevenlabs')) return init.headers['xi-api-key'] === 'e1' ? new Response('{"detail":"quota_exceeded"}', { status: 401 }) : new Response(tone(40));
+  if (u.includes('groq')) return Response.json({ text: ' எடுத்துட்டேன் ' });
+  throw new Error(`unexpected ${u}`);
+};
+const voice = await import('./voice.js');
+const uniq = `line ${Date.now()}`;
+const pcm = await voice.ttsPcm(uniq, 'ta');
+assert.equal(pcm.length, tone(40).length);
+assert.deepEqual(calls, ['api.sarvam.ai', 'api.elevenlabs.io:e1', 'api.elevenlabs.io:e2']);
+calls.length = 0;
+await voice.ttsPcm(`${uniq} two`, 'ta');
+assert.deepEqual(calls, ['api.elevenlabs.io:e2'], 'a refusing provider is parked, a refused key is skipped');
+calls.length = 0;
+assert.equal((await voice.ttsPcm(uniq, 'ta')).length, pcm.length);
+assert.deepEqual(calls, [], 'cached lines cost nothing');
+const heard = await voice.stt(tone(300), 'ta', { pcm: true, hints: 'Glycomet' });
+assert.deepEqual([heard.transcript, heard.source], ['எடுத்துட்டேன்', 'Groq Whisper']);
+assert.ok(voice._test.HALLUCINATION.test('Thank you for watching.'));
+assert.equal(voice.voiceName(), 'ElevenLabs Flash');
+console.log('voice checks passed');
+
+// ---------- streamed calls over a fake media socket ----------
+const P = { id: '9876543210', name: 'Saroja', lang: 'ta', gender: 'F', doctor: 'Dr. Meena', langConfirmed: true,
+  plan: { medicines: [{ name: 'Glycomet', strength: '500 mg', times: ['morning', 'night'], food: 'after', days: 90, colour: 'white', shape: 'round' }, { name: 'Telma', strength: '40 mg', times: ['morning'], food: 'any', days: 90, colour: 'yellow', shape: 'oval' }], warnings: ['giddiness'] } };
+
+function fakeCall(type, { heard, slot = null, lineMs = 200, llm = async () => ({ intent: 'unclear' }) }) {
+  const sent = [];
+  const ws = { readyState: 1, send: m => sent.push(JSON.parse(m)) };
+  const session = { s: startCall({ type, p: P, slot }), lines: [], effects: [] };
+  let outcome = null, hungUp = false;
+  const call = new StreamCall({
+    ws, session, talk: llm, finish: o => { outcome ??= o; }, hangup: async () => { hungUp = true; },
+    deps: { recorder: null, openStt: null, tts: async () => tone(lineMs), stt: async () => ({ transcript: heard.shift() ?? "" }) },
+  });
+  const speak = async (ms, amp = 9000) => { for (const f of frames(Buffer.concat([tone(ms, amp), quiet(TUNING.endMs + 60)]))) { call.onAudio(f); await sleep(1); } };
+  return { call, session, sent, speak, done: () => outcome, hungUp: () => hungUp, audioMs: () => sent.filter(m => m.event === 'playAudio').length * 20 };
+}
+const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (!cond()) { if (Date.now() > end) throw new Error('timed out'); await sleep(10); } };
+
+// A dose call: the agent asks, the patient says "eduthutten", the dose is taken and the call hangs up.
+{
+  const c = fakeCall('dose', { slot: 'morning', heard: ['எடுத்துட்டேன்'] });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: { streamId: 'st1', callId: 'cu1' } }));
+  await until(() => c.call.state === 'listening');
+  assert.ok(c.audioMs() >= 200, 'the question was played in 20 ms frames');
+  assert.ok(c.sent.every(m => m.event === 'playAudio' && m.media.sampleRate === 16000));
+  await c.speak(400);
+  await until(() => c.done());
+  assert.equal(c.done(), 'taken');
+  assert.ok(c.hungUp());
+  assert.deepEqual(c.session.effects.map(e => ({ kind: e.kind, status: e.status })), [{ kind: 'dose', status: 'taken' }]);
+  assert.equal(c.call.stats.turns.length, 1, 'reply latency measured');
+  console.log(`  dose call: reply audio ${c.call.stats.turns[0]} ms after the patient stopped (stub voice)`);
+}
+
+// Keypad works on a streamed call too.
+{
+  const c = fakeCall('dose', { slot: 'morning', heard: [] });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.call.state === 'listening');
+  c.call.onMessage(JSON.stringify({ event: 'dtmf', dtmf: { digit: '2' } }));
+  await until(() => c.done());
+  assert.match(c.done(), /not yet/);
+}
+
+// Barge-in: the patient talks over the explanation. A cut sends one fade frame, never clearAudio.
+// "ஆமா" over it is only listening, so the agent carries on with the same line.
+{
+  const c = fakeCall('explain', { heard: ['ஆமா'], lineMs: 1500 });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.call.state === 'speaking' && c.audioMs() > 300);
+  const before = c.sent.length;
+  await c.speak(500, 12000);
+  await until(() => c.session.lines.some(l => l.intent === "listening")).catch(e => { console.log(c.call.state, JSON.stringify(c.session.lines.slice(-6)), c.call.resume?.length, c.call.cutLineIsLast); throw e; });
+  assert.ok(c.session.lines.some(l => l.text === 'Patient interrupted'));
+  assert.ok(!c.sent.some(m => m.event === 'clearAudio'), 'a fade instead of a flush');
+  const cutFrame = c.sent.slice(before).find(m => m.event === 'playAudio' && Buffer.from(m.media.payload, 'base64').length === 1600);
+  assert.ok(cutFrame, 'one 50 ms fade frame on the cut');
+  const playedBefore = c.audioMs();
+  await until(() => c.audioMs() > playedBefore + 400);
+  assert.equal(c.done(), null, 'still talking: a backchannel is not an answer');
+  c.call.close('test over');
+}
+
+// A real interruption with a question goes to the engine (and the LLM when the rules cannot answer).
+{
+  let asked = null;
+  const c = fakeCall('explain', { heard: ['ruko ruko, white tablet enna?'], lineMs: 1500, llm: async req => { asked = req.utterance; return { intent: 'answered', reply: 'அது Glycomet அம்மா.', reply_english: 'That is Glycomet.' }; } });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.call.state === 'speaking' && c.audioMs() > 300);
+  await c.speak(700, 12000);
+  await until(() => c.session.lines.some(l => l.who === 'patient'));
+  await until(() => c.call.state === 'listening' || c.session.lines.some(l => /Glycomet/.test(l.text) && l.who === 'agent'));
+  assert.ok(!c.session.lines.some(l => l.intent === 'listening'));
+  c.call.close('test over');
+  void asked;
+}
+
+// A quick sound under 350 ms (a cough, a short "ji") never cuts the agent off.
+{
+  const c = fakeCall('explain', { heard: [], lineMs: 1500 });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.call.state === 'speaking' && c.audioMs() > 200);
+  for (const f of frames(Buffer.concat([tone(200, 12000), quiet(300)]))) { c.call.onAudio(f); await sleep(1); }
+  assert.ok(!c.session.lines.some(l => l.text === 'Patient interrupted'));
+  c.call.close('test over');
+}
+
+// Silence: "can you hear me?" after the listen timeout.
+{
+  const c = fakeCall('dose', { slot: 'morning', heard: [] });
+  c.session.s.meds.forEach(() => {});
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.call.state === 'listening');
+  c.call.listen = { ...c.call.listen, timeout: 0.05 };
+  c.call.armListenTimer();
+  await until(() => c.session.lines.some(l => l.text === 'Silence'));
+  c.call.close('test over');
+}
+void mkdtempSync;
+
+// ---------- realtime STT path (fake socket) ----------
+const { bargeWordsPass } = await import('./stream.js');
+for (const t of ['இருங்க இருங்க', 'ruko', 'wait', 'white tablet enna', 'रुको', 'ஒரு நிமிஷம்']) assert.ok(bargeWordsPass(t), t);
+for (const t of ['ஆமா', 'haan ji', 'ம்ம் சரி', 'ok', '', 'tablet']) assert.ok(!bargeWordsPass(t), t);
+
+function rtCall(type, { slot = null, lineMs = 1500, llm = async () => ({ intent: 'unclear' }), ttsStream = false } = {}) {
+  const sent = [], rt = { sent: 0, closed: false };
+  const ws = { readyState: 1, send: m => sent.push(JSON.parse(m)) };
+  const session = { s: startCall({ type, p: P, slot }), lines: [], effects: [] };
+  let outcome = null;
+  const tts = ttsStream ? async function* () { for (let i = 0; i < 5; i++) { await sleep(5); yield tone(lineMs / 5); } } : async () => tone(lineMs);
+  const call = new StreamCall({
+    ws, session, talk: llm, finish: o => { outcome ??= o; }, hangup: async () => {},
+    deps: { recorder: null, tts, stt: async () => { throw new Error('batch STT must not be used'); }, openStt: async (lang, on) => Object.assign(rt, { on, lang, send: () => { rt.sent++; }, close: () => { rt.closed = true; } }) },
+  });
+  const voice = async (ms, amp = 12000) => { for (const f of frames(tone(ms, amp))) { call.onAudio(f); await sleep(1); } for (const f of frames(quiet(TUNING.endMs + 60))) { call.onAudio(f); await sleep(1); } };
+  return { call, session, sent, rt, voice, done: () => outcome, audioMs: () => sent.filter(m => m.event === 'playAudio').length * 20 };
+}
+
+// 2+ words over the agent: it pauses on her voice, stops on her words, and answers them.
+{
+  let asked = null;
+  const c = rtCall('explain', { llm: async (req, onSentence) => { asked = req.utterance; onSentence('அது Glycomet அம்மா.'); onSentence('காலையில போடுங்க.'); return { intent: 'answered', reply: 'அது Glycomet அம்மா. காலையில போடுங்க.', reply_english: 'That is Glycomet.', streamed: true }; } });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'speaking' && c.audioMs() > 300);
+  const voicing = c.voice(400);
+  await until(() => c.call.state === 'paused');
+  assert.ok(c.rt.sent > 0, 'audio goes to the realtime STT');
+  c.rt.on.onPartial('இருங்க இருங்க');
+  assert.equal(c.call.state, 'listening', 'two words: the agent stays stopped');
+  await voicing;
+  c.rt.on.onFinal('இருங்க இருங்க, white tablet எது?');
+  await until(() => asked !== null);
+  await until(() => c.session.lines.some(l => l.who === 'agent' && /Glycomet அம்மா\. காலையில/.test(l.text)));
+  assert.ok(!c.sent.some(m => m.event === 'clearAudio'));
+  c.call.close('test over');
+}
+
+// "ஆமா" over the agent: it pauses, then carries on from where it stopped (a little before).
+{
+  const c = rtCall('explain');
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'speaking' && c.audioMs() > 400);
+  await c.voice(350);
+  await until(() => c.call.state === 'paused' || c.session.lines.some(l => l.text === 'Patient interrupted'));
+  const at = c.audioMs();
+  c.rt.on.onFinal('ஆமா');
+  assert.equal(c.call.state, 'speaking', 'a backchannel resumes the line');
+  await until(() => c.audioMs() > at + 300);
+  assert.ok(c.session.lines.some(l => l.text === 'ஆமா' && l.intent === 'listening'));
+  assert.equal(c.done(), null);
+  c.call.close('test over');
+}
+
+// Noise with no words: the agent resumes by itself after resumeAfterMs.
+{
+  const c = rtCall('explain');
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'speaking' && c.audioMs() > 400);
+  await c.voice(350);
+  await until(() => c.call.state === 'paused');
+  await until(() => c.call.state === 'speaking', TUNING.resumeAfterMs + 1500);
+  c.call.close('test over');
+}
+
+// A dose call end to end on the realtime path with streamed TTS: "எடுத்துட்டேன்" saves the dose.
+{
+  const c = rtCall('dose', { slot: 'morning', lineMs: 200, ttsStream: true });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'listening');
+  assert.ok(c.audioMs() >= 180, 'streamed TTS chunks were played');
+  await c.voice(300);
+  c.rt.on.onFinal('எடுத்துட்டேன்');
+  await until(() => c.done());
+  assert.equal(c.done(), 'taken');
+  assert.ok(c.rt.closed, 'the STT socket is closed with the call');
+}
+// End call: "busy, call later" -> the goodbye plays to the end, then the line is hung up (once).
+{
+  let hung = 0, sentAtHangup = -1;
+  const c = rtCall('dose', { slot: 'morning', lineMs: 300, llm: async () => ({ intent: 'end_call', reply: '' }) });
+  c.call.hangup = async () => { hung++; sentAtHangup = c.audioMs(); };
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'listening');
+  const before = c.audioMs();
+  c.rt.on.onFinal('இப்போ வெளிய இருக்கேன், அப்புறம் கூப்பிடுங்க');
+  await until(() => hung > 0);
+  assert.ok(sentAtHangup >= before + 280, 'the goodbye line was fully sent before hanging up');
+  assert.match(c.done(), /end the call/);
+  assert.ok(c.session.effects.some(e => e.kind === 'retry'));
+  await sleep(200);
+  assert.equal(hung, 1);
+}
+console.log('stream checks passed');

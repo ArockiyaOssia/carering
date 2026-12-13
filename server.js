@@ -5,11 +5,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
-import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
-import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
-import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue } from './store.js';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { tts, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath } from './voice.js';
+import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource } from './phone.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink } from './store.js';
 import { SLOTS, medsFor } from './public/core.js';
 
+setIntroSource(() => db.intro ?? null);
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
 // Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => flush().finally(() => process.exit(0)));
@@ -60,16 +63,17 @@ const publicBase = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_
 const MOBILE = /^[6-9]\d{9}$/;
 function checkPrescription(b) {
   const p = b?.patient ?? {}, meds = b?.plan?.medicines;
-  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
+  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi', 'en'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
   const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
   return {
-    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: 'Dr. Meena',
+    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',
     family: { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: MOBILE.test(String(p.family?.phone)) ? String(p.family.phone) : '' },
     plan: {
       medicines: meds.slice(0, 12).map(m => ({ name: str(m.name, 40), strength: str(m.strength, 20), times: (m.times ?? []).filter(t => SLOTS.includes(t)), food: ['before', 'after', 'any'].includes(m.food) ? m.food : 'any', days: Number(m.days) || 0, colour: str(m.colour, 12), shape: str(m.shape, 12) })),
       warnings: (b.plan.warnings ?? []).slice(0, 8).map(w => str(w, 40)).filter(Boolean),
     },
     transcript: str(b.transcript, 3000),
+    explainCall: b.explainCall !== false, // false: the doctor already explained in the clinic, only dose calls
   };
 }
 
@@ -83,7 +87,7 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
+    await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
@@ -117,17 +121,74 @@ function overBudget(req, now = Date.now()) {
   return ++h.n > BUDGET;
 }
 
+// Optional clinic PIN (CLINIC_PIN): patient data stays behind it. The phone provider's webhooks and the
+// audio it fetches are outside it (they are checked by signature and unguessable ids instead).
+const PIN = process.env.CLINIC_PIN ? String(process.env.CLINIC_PIN) : '';
+const pinToken = () => createHmac('sha256', PIN).update('carering-clinic').digest('hex');
+const OPEN = /^\/(?:api\/config|api\/login|login(?:\.html)?|style\.css|tts\/.*|(?:twilio|plivo)\/.*|api\/family\/[A-Za-z0-9_-]+(?:\/question)?)$/; // family links carry their own token
+function signedIn(req) {
+  if (!PIN) return true;
+  const got = /(?:^|;\s*)cr_pin=([0-9a-f]{64})/.exec(String(req.headers.cookie ?? ''))?.[1] ?? '';
+  const want = pinToken();
+  return got.length === want.length && timingSafeEqual(Buffer.from(got), Buffer.from(want));
+}
+const LOGIN_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CareRing clinic sign-in</title>
+<style>body{font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f4f7f6;color:#10221f}form{background:#fff;padding:28px;border-radius:12px;box-shadow:0 2px 12px #0001;display:grid;gap:12px;width:min(320px,90vw)}input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #b9c7c3}button{background:#0f766e;color:#fff;border:0;font-weight:600}p{margin:0;color:#b42318;min-height:1.2em}</style>
+<form method="post" action="/api/login"><b>CareRing clinic</b><label>Clinic PIN <input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required autofocus style="width:100%"></label><p>__ERR__</p><button>Sign in</button></form>`;
+
 async function route(req, res, url) {
   const { pathname } = url;
+  if (pathname === '/api/login' && req.method === 'POST') {
+    const pin = new URLSearchParams(await readBody(req)).get('pin') ?? '';
+    const ok = PIN && pin.length === PIN.length && timingSafeEqual(Buffer.from(pin), Buffer.from(PIN));
+    if (!ok) { res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }); return res.end(LOGIN_PAGE.replace('__ERR__', 'Wrong PIN')); }
+    res.writeHead(303, { location: '/', 'set-cookie': `cr_pin=${pinToken()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${process.env.RENDER ? '; Secure' : ''}` });
+    return res.end();
+  }
+  if (!signedIn(req) && !OPEN.test(pathname)) {
+    if (pathname.startsWith('/api/')) return send(res, 401, { error: 'sign_in' });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(LOGIN_PAGE.replace('__ERR__', ''));
+  }
   if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
-  const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  const config = () => ({ voice: voiceReady(), voiceName: voiceName(), stt: sttReady(), sttName: sttName(), stream: phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off', llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
     return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls(), summary: summary() });
   }
-  if (req.method === 'POST' && pathname === '/api/prescriptions') return send(res, 200, await savePrescription(checkPrescription(await readJson(req))));
+  if (req.method === 'POST' && pathname === '/api/prescriptions') {
+    const result = await savePrescription(checkPrescription(await readJson(req)));
+    const p = patient(result.pid), base = publicBase();
+    const family = p && !result.replaced ? await sendFamilyLink(p, base && `${base}/family/${p.familyToken}`) : null; // once, not on every edit
+    return send(res, 200, { ...result, family });
+  }
+
+  // ----- family dashboard: private link per patient, no login (the token is the key) -----
+  const fam = pathname.match(/^\/api\/family\/([A-Za-z0-9_-]{20,40})(\/question)?$/);
+  if (fam) {
+    const p = patientByToken(fam[1]);
+    if (!p) return send(res, 404, { error: 'This link is not valid any more. Ask the clinic for a new one.' });
+    if (req.method === 'GET' && !fam[2]) return send(res, 200, familyView(p));
+    if (req.method === 'POST' && fam[2]) { if (overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' }); return send(res, 200, familyQuestion(p, (await readJson(req)).question)); }
+    return send(res, 405, { error: 'method' });
+  }
+  // The clinic gets (or creates) a patient's family link to share.
+  const link = pathname.match(/^\/api\/patients\/(\d{10})\/family-link$/);
+  if (link && req.method === 'POST') {
+    const p = patient(link[1]);
+    if (!p) return send(res, 404, { error: 'unknown patient' });
+    const token = ensureFamilyToken(p), base = publicBase();
+    return send(res, 200, { token, api: `/api/family/${token}`, url: base ? `${base}/family/${token}` : `/family/${token}` });
+  }
+  // The doctor's own notes for a patient's calls (next visit, how to address them, a reminder): fill the prompt's slot.
+  const vars = pathname.match(/^\/api\/patients\/(\d{10})\/vars$/);
+  if (vars && req.method === 'POST') {
+    const p = patient(vars[1]);
+    if (!p) return send(res, 404, { error: 'unknown patient' });
+    return send(res, 200, { vars: setVars(p, (await readJson(req)).vars) });
+  }
   if (req.method === 'POST' && pathname === '/api/settings') {
     const b = await readJson(req); // only the numbers that were sent change
     for (const [key, who] of [['pharmacyPhone', 'Pharmacy'], ['doctorPhone', 'Doctor']]) {
@@ -136,6 +197,7 @@ async function route(req, res, url) {
       if (v && !MOBILE.test(v)) return send(res, 400, { error: `${who} number must be a 10-digit mobile` });
       db.settings[key] = v;
     }
+    if ('doctorName' in b) db.settings.doctorName = String(b.doctorName ?? '').trim().slice(0, 40);
     save();
     return send(res, 200, db.settings);
   }
@@ -182,7 +244,7 @@ async function route(req, res, url) {
     if (!p) return send(res, 400, { error: 'unknown patient' });
     if (b.approved) {
       const spoken = String(b.said?.text ?? '').trim().slice(0, 600);
-      const said = spoken && ['ta', 'hi'].includes(b.said.lang) ? { text: spoken, en: String(b.said.en ?? '').trim().slice(0, 600) || text, lang: b.said.lang } : { text, en: text, lang: 'en' };
+      const said = spoken && ['ta', 'hi', 'en'].includes(b.said.lang) ? { text: spoken, en: String(b.said.en ?? '').trim().slice(0, 600) || text, lang: b.said.lang } : { text, en: text, lang: 'en' };
       answerTicket(t, { ...said, doctorText: text });
       return send(res, 200, { ok: true });
     }
@@ -217,7 +279,7 @@ async function route(req, res, url) {
   }
   if (req.method === 'POST' && pathname === '/api/stt') {
     const lang = url.searchParams.get('lang');
-    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
+    if (!sttReady() || ![...LANGS, 'auto'].includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
     const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
     try { return send(res, 200, await stt(audio, lang)); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }
@@ -250,7 +312,7 @@ async function route(req, res, url) {
   send(res, 200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream');
 }
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     await route(req, res, new URL(req.url, 'http://localhost'));
   } catch (e) {
@@ -258,7 +320,19 @@ http.createServer(async (req, res) => {
     if (!e.status) console.warn(`${req.method} ${req.url}: ${e.stack}`);
     send(res, e.status ?? 400, { error: e.status ? e.message : 'bad request' });
   }
-}).listen(PORT, () => {
+});
+
+// Plivo's bidirectional audio stream for a call we placed (phone.js attachStream). The per-call id is an
+// unguessable UUID that only Plivo received in the answer XML; anything else is refused before the upgrade.
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  const id = url.searchParams.get('id') ?? '';
+  if (url.pathname !== '/plivo/stream' || !/^[0-9a-f-]{36}$/.test(id)) return socket.destroy();
+  wss.handleUpgrade(req, socket, head, ws => { if (!attachStream(id, ws)) ws.close(1008, 'unknown call'); });
+});
+
+server.listen(PORT, () => {
   console.log(`CareRing on http://localhost:${PORT}`);
-  console.log(`  voice: ${voiceReady() ? 'Sarvam Bulbul' : 'browser'} | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? phoneProvider() : 'off'}`);
+  console.log(`  voice: ${voiceName() ?? 'browser'} | speech-to-text: ${sttName() ?? 'browser'} | LLM: ${llmName() ?? 'offline rules'} | real calls: ${phoneReady() ? `${phoneProvider()}${phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off' ? ' (streamed audio)' : ''}` : 'off'}${PIN ? ' | clinic PIN on' : ''}`);
 });
