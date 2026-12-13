@@ -1,0 +1,92 @@
+<!doctype html><title>CareRing v2 self-test</title><body><p style="font:14px system-ui">Self-test: clicks through every screen (Today, New prescription, Answer, Mark handled, Calls, Family, Reports, Pharmacy, Settings, Pill chart) on sample data (resets this browser's sample data). Result below.</p><iframe id="f" width="1300" height="1400"></iframe><pre id="log"></pre><script type="module">
+const f = document.getElementById('f'), log = m => (document.getElementById('log').textContent += m + '\n');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (fn, ms = 4000) => { for (let t = 0; t < ms; t += 100) { const v = fn(); if (v) return v; await wait(100); } throw new Error('timeout'); };
+const W = () => f.contentWindow, D = () => f.contentDocument;
+const set = (el, v) => { el.value = v; el.dispatchEvent(new (W().Event)('input', { bubbles: true })); };
+try {
+  // landing -> doctor sign-in (sample: mobile + code 123456)
+  f.src = '/v2/?api=mock#/'; await until(() => D()?.querySelector('.lp-hero'));
+  try { W().localStorage.removeItem('carering.v2.session'); } catch {}
+  W().location.hash = '#/login/doctor'; await until(() => D().querySelector('[name=phone]'));
+  set(D().querySelector('[name=phone]'), '9876543210'); D().querySelector('#f button[type=submit]').click(); await until(() => D().querySelector('[name=code]'));
+  set(D().querySelector('[name=code]'), '000000'); D().querySelector('#f button[type=submit]').click(); await wait(300);
+  log(`wrong code: ${D().querySelector('#note').textContent}`);
+  set(D().querySelector('[name=code]'), '123456'); D().querySelector('#f button[type=submit]').click();
+  await until(() => D()?.querySelector('#resetMock')); D().querySelector('#resetMock').click(); await until(() => D().querySelector('.page-tabs'));
+  log(`doctor home: ${D().querySelector('h1').textContent} | tabs: ${[...D().querySelectorAll('.page-tabs a')].map(a => a.textContent.trim()).join(', ')} | notifications: ${D().querySelectorAll('.notes .note-row').length} | bell: ${D().querySelector('.bell-dot').textContent}`);
+  for (const t of ['prescriptions', 'reports', 'pharmacy']) { W().location.hash = `#/${t}`; await until(() => D().querySelector('.page-tabs a[aria-current=page]')?.textContent.trim().startsWith(t[0].toUpperCase())); await wait(400); log(`tab ${t}: rows=${D().querySelectorAll('#pane .row, #pane .rx').length}`); }
+  W().location.hash = '#/new'; await until(() => D().querySelector('#sample'));
+  D().querySelector('#sample').click(); await wait(800);
+  const q = s => D().querySelector(s);
+  log(`parsed: name=${q('[data-p=name]').value} age=${q('[data-p=age]').value} lang=${q('[data-p=language]').value} phone=${q('[data-p=phone]').value}`);
+  log(`meds: ${[...D().querySelectorAll('[data-med] .name')].map(e => e.textContent.trim()).join(' | ')}`);
+  log(`sos chip: ${D().querySelectorAll('[data-med] .chip.b-booked').length}, guardians: ${D().querySelectorAll('[data-g]').length}`);
+  log(`checks: ${[...D().querySelectorAll('.checks li')].map(e => e.textContent).join(' / ')}`);
+  log(`need: ${q('#need').textContent}`);
+  log(`approve disabled before fixes: ${q('#approve').disabled}`);
+  set(q('[data-sos=maxPerDay]'), '3'); const dolo = [...D().querySelectorAll('[data-med]')].pop(); set(dolo.querySelector('[data-m=colour]'), 'white'); set(dolo.querySelector('[data-m=shape]'), 'long'); set(q('[data-gf=number]'), '9876500011');
+  const c = q('#consent'); c.checked = true; c.dispatchEvent(new (W().Event)('input', { bubbles: true }));
+  await wait(200);
+  log(`need after: ${q('#need').textContent} | disabled=${q('#approve').disabled}`);
+  q('#approve').click(); await until(() => D().querySelector('.done-list'));
+  log(`done: ${q('h1').textContent} | ${[...D().querySelectorAll('.done-list b')].map(e => e.textContent).join(' / ')}`);
+  W().location.hash = '#/'; await until(() => D().querySelector('[data-answer]'));
+  D().querySelector('[data-answer="q1"]').click(); await until(() => D().querySelector('dialog #ans'));
+  set(D().querySelector('#ans'), 'No, keep taking it every day. We will check your sugar at the next visit.');
+  D().querySelector('#go').click(); await until(() => !D().querySelector('#preview').hidden);
+  log(`preview: ${D().querySelector('#preview').textContent.replace(/\s+/g, ' ').slice(0, 220)}`);
+  log(`button now: ${D().querySelector('#go').textContent}`);
+  D().querySelector('#go').click(); await until(() => !D().querySelector('dialog'));
+  await until(() => D().querySelector('.toast')); log(`toast: ${D().querySelector('.toast').textContent}`);
+  await wait(500);
+  D().querySelector('[data-handle="f1"]').click(); await until(() => D().querySelector('dialog #note'));
+  log(`handle disabled empty: ${D().querySelector('#save').disabled}`);
+  set(D().querySelector('#note'), 'Called her, she is at Rajaji Hospital.'); D().querySelector('#save').click();
+  await until(() => !D().querySelector('dialog')); await wait(500);
+  log(`after: flags open=${D().querySelectorAll('[data-flag]').length} questions open=${D().querySelectorAll('[data-question]').length}`);
+  W().location.hash = '#/calls/c-p1--1-night'; await until(() => D().querySelector('.bubble'));
+  log(`call bubbles: ${D().querySelectorAll('.bubble').length}, tech shown: ${D().querySelectorAll('.tech').length}`);
+  // family view: ask the doctor, mark given
+  W().location.hash = '#/family/p1'; await until(() => q('#ask'));
+  log(`family: ${q('h1').textContent} | ${q('.status-line b').textContent} | slots=${D().querySelectorAll('.dose-card').length}`);
+  q('#ask').click(); await until(() => D().querySelector('dialog #qtext'));
+  set(D().querySelector('#qtext'), 'Can she take the night tablet at 8?'); D().querySelector('#send').click();
+  await until(() => !D().querySelector('dialog')); await wait(500);
+  log(`family questions: ${D().querySelectorAll('.family .card p[style*="font-weight"]').length}`);
+  // reports: demo dictation, write, undo a correction, approve, view
+  W().location.hash = '#/reports/new'; await until(() => q('#sample'));
+  q('#sample').click(); q('#write').click(); await until(() => q('[data-undo]'));
+  log(`report corrections: ${[...D().querySelectorAll('.checks li')].map(e => e.textContent.replace('Undo', '').trim()).join(' / ')}`);
+  q('[data-undo]').click(); await wait(100);
+  log(`after undo, findings contain "L for L five": ${q('[data-sec]').value.includes('L for L five')}`);
+  q('#approve').click(); await until(() => q('.report-doc'));
+  log(`report view: ${q('.report-doc h1').textContent} | sections=${D().querySelectorAll('.report-doc h3').length} | summary call button: ${!!q('#callSum')}`);
+  // pharmacy: substitute
+  W().location.hash = '#/pharmacy'; await until(() => q('[data-act=substitute]'));
+  D().querySelectorAll('[data-act=substitute]')[2].click(); await until(() => D().querySelector('dialog #brand'));
+  set(D().querySelector('#brand'), 'Atorlip'); D().querySelector('#ok').click(); await until(() => !D().querySelector('dialog')); await wait(400);
+  log(`pharmacy: ${[...D().querySelectorAll('.rx')[0].querySelectorAll('tbody tr')].map(r => r.querySelector('b').textContent).join(', ')}`);
+  // settings: add a standing instruction and save
+  W().location.hash = '#/settings'; await until(() => q('#addInstr'));
+  q('#addInstr').click(); const rows = D().querySelectorAll('[data-instr]'), last = rows[rows.length - 1];
+  last.querySelector('[data-k=situation]').value = 'Feels sleepy after the night tablet'; last.querySelector('[data-k=says]').value = 'Take it after dinner, not at bedtime.';
+  q('[data-save=instructions]').click(); await until(() => q('.toast')); await wait(300);
+  W().location.hash = '#/settings?r=1'; await until(() => q('#addInstr')); await wait(300);
+  log(`settings instructions saved: ${D().querySelectorAll('[data-instr]').length}`);
+  // pill chart
+  W().location.hash = '#/chart/p1'; await until(() => q('.chart'));
+  log(`chart: ticks=${D().querySelectorAll('.tick').length} sos=${!!q('.sos-box')} warn=${!!q('.warn-box')}`);
+  // patient sign-in: shared phone, pick Raman, then the three patient tabs
+  D().querySelector('#signOut') ? D().querySelector('#signOut').click() : null; await until(() => D().querySelector('.lp-hero'));
+  W().location.hash = '#/login/patient'; await until(() => D().querySelector('[name=phone]'));
+  set(D().querySelector('[name=phone]'), '9000000168'); D().querySelector('#f button[type=submit]').click(); await until(() => D().querySelector('[name=code]'));
+  log(`shared phone choices: ${[...D().querySelectorAll('[name=who]')].map(r => r.dataset.name).join(', ')}`);
+  D().querySelectorAll('[name=who]')[1].click(); set(D().querySelector('[name=code]'), '123456'); D().querySelector('#f button[type=submit]').click();
+  await until(() => D().querySelector('.family h1')); log(`patient home: ${D().querySelector('h1').textContent} | tabs: ${[...D().querySelectorAll('.tabbar a, .top-tabs a')].map(a => a.textContent.trim()).filter((v, i, a) => a.indexOf(v) === i).join(', ')}`);
+  W().location.hash = '#/'; await wait(500); log(`patient going to doctor home lands on: ${W().location.hash}`);
+  W().location.hash = '#/mypharmacy/p2'; await until(() => D().querySelector('.rx-show')); log(`patient pharmacy: ${D().querySelector('h1').textContent} | ${D().querySelectorAll('.rx-show li').length} tablet(s)`);
+  W().location.hash = '#/mypharmacy/p1'; await wait(500); log(`patient opening someone else's page lands on: ${W().location.hash}`);
+  log('ALL OK');
+} catch (e) { log('ERROR ' + e.stack); }
+</script></body>
