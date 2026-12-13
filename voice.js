@@ -16,13 +16,16 @@ import { classify as classifyKey, keysFor, pool, withPool } from './keys.js';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts');
 const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN', auto: 'unknown' };
-// bulbul:v3 voices, overridable per language (SARVAM_SPEAKER_TA / _HI / _EN), and the speaking pace.
-const SARVAM_SPEAKER = { ta: process.env.SARVAM_SPEAKER_TA || 'kavitha', hi: process.env.SARVAM_SPEAKER_HI || 'priya', en: process.env.SARVAM_SPEAKER_EN || 'priya' };
+// bulbul:v3 voice (SARVAM_SPEAKER) and the speaking pace.
+// One voice for every language: a call can switch Tamil <-> English midway, and a different voice would sound
+// like a second person joining the call.
+const SARVAM_ONE = process.env.SARVAM_SPEAKER || 'kavitha';
+const SARVAM_SPEAKER = { ta: SARVAM_ONE, hi: SARVAM_ONE, en: SARVAM_ONE };
 const SARVAM_PACE = Number(process.env.SARVAM_PACE) || 1.1; // 0.95 sounded slow and halting on a real call
-// ElevenLabs voice: ELEVENLABS_VOICE_TA/_HI/_EN, else ELEVENLABS_VOICE_ID, else Sarah (the voice on the first real calls).
+// ElevenLabs voice: ELEVENLABS_VOICE_ID, else Sarah (the voice on the first real calls). One voice for all languages.
 // ElevenLabs premade voices work on the free plan (library voices need a paid plan). Sarah reads Tamil and Hindi.
-const ELEVEN_DEFAULT = process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL';
-const ELEVEN_VOICE = { ta: process.env.ELEVENLABS_VOICE_TA || ELEVEN_DEFAULT, hi: process.env.ELEVENLABS_VOICE_HI || ELEVEN_DEFAULT, en: process.env.ELEVENLABS_VOICE_EN || ELEVEN_DEFAULT };
+const ELEVEN_ONE = process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL';
+const ELEVEN_VOICE = { ta: ELEVEN_ONE, hi: ELEVEN_ONE, en: ELEVEN_ONE }; // the same voice in every language
 const DOWN_MS = 10 * 60_000;
 
 const down = new Map(); // provider -> time it may be tried again (set when every key is out)
