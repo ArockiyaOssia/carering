@@ -12,7 +12,7 @@
 // Without a realtime STT (no key, socket refused) the call falls back to per-utterance STT on the
 // energy VAD, as before.
 import { step } from './public/flows.js';
-import { classify, isBackchannel, line } from './public/core.js';
+import { classify, isBackchannel, line, YES_WORDS } from './public/core.js';
 import { FRAME_BYTES, FRAME_MS, PlaybackClock, cutFade, durationMs, rms } from './audio.js';
 import { stt, ttsStream, openStt, sttStreamReady } from './voice.js';
 import { CallRecorder } from './recorder.js';
@@ -177,8 +177,17 @@ export class StreamCall {
     this.connectStt(this.rtLang ?? this.s.p.lang);
   }
 
+  // "ஆமாம்", "ok", "சரிங்க" over the goodbye, or over "anything else?" while it is still being asked, agree with
+  // what was just said: let the agent finish. On a real call an "ஆ சரிங்க" to "I'll call back" landed on
+  // "anything else?", was taken as "nothing else", and the call was hung up.
+  agreesWithGoodbye(text) {
+    const closingAsked = this.s.phase === 'closing' && [this.playing, ...this.queue].some(l => l?.text === agentLine(this.s, 'anyMore').text);
+    return Boolean(this.ending || closingAsked) && words(text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ')).every(w => YES_WORDS.includes(w) || isBackchannel(w));
+  }
+
   onPartial(text) {
     this.ev('partial', { text, state: this.state });
+    if (this.agreesWithGoodbye(text)) return;
     if (this.state === 'paused' && bargeWordsPass(text)) this.commitBarge(text);
     else if (this.state === 'speaking' && bargeWordsPass(text)) { this.pause(); this.commitBarge(text); } // words before the energy rule fired
   }
@@ -192,7 +201,7 @@ export class StreamCall {
       this.commitBarge(text);
     }
     if (this.state === 'speaking') { // words over the agent without a pause first (a quiet line)
-      if (!bargeWordsPass(text)) return;
+      if (!bargeWordsPass(text) || this.agreesWithGoodbye(text)) { if (text) this.session.lines.push({ who: 'patient', text, intent: 'listening' }); return; }
       this.pause(); this.commitBarge(text);
     }
     if (!text) return;
@@ -325,7 +334,7 @@ export class StreamCall {
       if (gen !== this.gen) return;
       this.queue.shift();
       this.playing = null;
-      if (!item.filler && this.queue.length) await sleep(120); // a breath between sentences
+      if (!item.filler && this.queue.length) await sleep(250); // a breath between sentences, unhurried for older patients
     }
     if (this.state === 'ended' || gen !== this.gen) return;
     await sleep(this.clock.bufferedMs()); // what the carrier still holds
@@ -390,6 +399,8 @@ export class StreamCall {
     this.ev('barge', { text, line: this.playing?.text, overGoodbye: Boolean(this.ending) });
     if (this.ending && this.pendingEnd) { // they objected to the goodbye: undo the ending, back to the question
       this.s.phase = this.pendingEnd.phase;
+      // Back at "anything else?": what the call decided (a call-back, a dose) is still waiting to be saved.
+      if (this.s.phase === 'closing') this.s.pending = { outcome: this.ending, effects: this.pendingEnd.effects };
       this.ending = null; this.pendingEnd = null;
       this.session.lines.push({ who: 'system', text: 'Patient objected to the goodbye: call goes on' });
     }

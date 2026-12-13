@@ -126,6 +126,10 @@ const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (!
   const c = fakeCall('dose', { slot: 'morning', heard: [] });
   c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
   await until(() => c.call.state === 'listening');
+  c.call.onMessage(JSON.stringify({ event: 'dtmf', dtmf: { digit: '2' } })); // not yet -> "can you take them now?"
+  await until(() => c.call.s.phase === 'help' && c.call.state === 'listening');
+  c.call.onMessage(JSON.stringify({ event: 'dtmf', dtmf: { digit: '2' } })); // not now -> call-back, "anything else?"
+  await until(() => c.call.s.phase === 'closing' && c.call.state === 'listening');
   c.call.onMessage(JSON.stringify({ event: 'dtmf', dtmf: { digit: '2' } }));
   await until(() => c.done());
   assert.match(c.done(), /not yet/);
@@ -270,6 +274,8 @@ function rtCall(type, { slot = null, lineMs = 1500, llm = async () => ({ intent:
   await until(() => c.call.s.phase === 'closing' && c.call.state === 'speaking' && c.audioMs() > 1800);
   assert.ok(!c.session.effects.some(e => e.kind === 'dose'), 'nothing saved before "anything else?" is answered');
   c.rt.on.onFinal('இல்லை, நான் போடல.'); // over the thanks: "no" stops it, and it is a correction
+  await until(() => c.call.s.phase === 'help' && c.call.state === 'listening', 12000); // "can you take them now?"
+  c.rt.on.onFinal('இல்ல, இப்போ முடியாது');
   await until(() => c.call.s.phase === 'closing' && /not yet/.test(c.call.s.pending?.outcome ?? '') && c.call.state === 'listening', 12000);
   c.rt.on.onFinal('இல்ல');
   await until(() => c.done());
@@ -293,6 +299,28 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   assert.match(c.done(), /end the call/);
   assert.ok(c.session.effects.some(e => e.kind === 'retry'));
   await sleep(200);
+  assert.equal(hung, 1);
+}
+// Third real call: "இல்ல போடலையே" -> call-back; "ஆ சரிங்க" at "anything else?" ends it without the LLM;
+// "ஆமாம்" over the goodbye agrees with it: the goodbye plays once and the call-back is kept.
+{
+  let asked = 0, hung = 0;
+  const c = rtCall('dose', { slot: 'morning', lineMs: 1200, llm: async () => { asked++; return { intent: 'end_call' }; } });
+  c.call.hangup = async () => { hung++; };
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'listening');
+  c.rt.on.onFinal('இல்ல போடலையே.');
+  await until(() => c.call.s.phase === 'help' && c.call.state === 'listening', 12000); // offered to wait while they take it
+  c.rt.on.onFinal('இப்போ இல்ல, அப்புறம் போடறேன்');
+  await until(() => c.call.s.phase === 'closing' && c.call.state === 'listening', 12000);
+  c.rt.on.onFinal('ஆ சரிங்க.');
+  await until(() => c.call.ending && c.call.state === 'speaking');
+  assert.equal(asked, 0, 'a plain "ok" needs no LLM');
+  c.rt.on.onPartial('ஆமாம்'); c.rt.on.onFinal('ஆமாம்.');
+  await until(() => c.done(), 12000);
+  assert.equal(c.session.lines.filter(l => /வச்சிடறேன்/.test(l.text ?? '')).length, 1, 'goodbye said once');
+  assert.ok(c.session.effects.some(e => e.kind === 'retry'), 'the call-back is kept');
+  assert.match(c.done(), /not yet/);
   assert.equal(hung, 1);
 }
 // She hangs up at "anything else?": the dose she confirmed is still saved.

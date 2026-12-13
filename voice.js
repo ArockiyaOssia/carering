@@ -26,6 +26,7 @@ const SARVAM_PACE = Number(process.env.SARVAM_PACE) || 1.1; // 0.95 sounded slow
 // ElevenLabs premade voices work on the free plan (library voices need a paid plan). Sarah reads Tamil and Hindi.
 const ELEVEN_ONE = process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL';
 const ELEVEN_VOICE = { ta: ELEVEN_ONE, hi: ELEVEN_ONE, en: ELEVEN_ONE }; // the same voice in every language
+const ELEVEN_SPEED = Number(process.env.ELEVENLABS_SPEED) || 0.9; // 0.95 felt rushed for older patients on a real call (0.7-1.2)
 const DOWN_MS = 10 * 60_000;
 
 const down = new Map(); // provider -> time it may be tried again (set when every key is out)
@@ -68,7 +69,7 @@ const TTS = [
       const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${ELEVEN_VOICE[lang]}?output_format=${format === 'pcm' ? 'pcm_16000' : 'mp3_44100_64'}`, {
         method: 'POST',
         headers: { 'xi-api-key': key, 'content-type': 'application/json' },
-        body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: 0.95 } }),
+        body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: ELEVEN_SPEED } }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!r.ok) throw await failed('ElevenLabs TTS', r);
@@ -85,7 +86,7 @@ export const audioPath = id => (/^[0-9a-f]{24}$/.test(id) ? path.join(DIR, `${id
 
 const pending = new Map();
 // The voice and pace are part of the id, so changing voice never replays old audio.
-const cacheId = (text, lang, format) => createHash('sha256').update(`v4|${format}|${lang}|${TTS_ORDER[0]}|${ELEVEN_VOICE[lang]}|${SARVAM_SPEAKER[lang]}|${SARVAM_PACE}|${text}`).digest('hex').slice(0, 24);
+const cacheId = (text, lang, format) => createHash('sha256').update(`v5|${ELEVEN_SPEED}|${format}|${lang}|${TTS_ORDER[0]}|${ELEVEN_VOICE[lang]}|${SARVAM_SPEAKER[lang]}|${SARVAM_PACE}|${text}`).digest('hex').slice(0, 24);
 
 async function synthesize(text, lang, format) {
   if (!LANG[lang] || lang === 'auto') throw new Error(`unsupported language ${lang}`);
@@ -166,7 +167,7 @@ const STREAM_TTS = {
     const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${ELEVEN_VOICE[lang]}/stream?output_format=pcm_16000&optimize_streaming_latency=3`, {
       method: 'POST',
       headers: { 'xi-api-key': key, 'content-type': 'application/json' },
-      body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: 0.95 } }),
+      body: JSON.stringify({ text, model_id: 'eleven_flash_v2_5', language_code: lang, voice_settings: { stability: 0.6, similarity_boost: 0.8, speed: ELEVEN_SPEED } }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!r.ok) throw await failed('ElevenLabs TTS', r);
@@ -281,13 +282,14 @@ export async function stt(audio, lang, { pcm = false, hints = '' } = {}) {
 
 // ---------- streaming speech-to-text (one WebSocket per call) ----------
 // The patient's audio goes up as it arrives; the provider's own VAD ends each utterance.
-//   Sarvam saaras:v4, balanced stream, codemix (English words come back in English letters, so "நைட்" arrives as "night"; VAD 0.3, 500 ms silence,
+//   Sarvam saaras:v4, balanced stream, codemix, language pinned to the patient's (with "auto" the live partials
+//   guessed English on a real Tamil call: "It's been quite a while..."). English words still come back in English letters ("நைட்" -> "night"; VAD 0.3, 500 ms silence,
 //   250 ms minimum speech, 300 ms pre-roll), then ElevenLabs Scribe v2 realtime (VAD commit, 500 ms).
 // Events: onPartial(text) while they talk, onFinal(text) once per utterance, onError(err) if the socket dies.
 const RT_STT = [
   {
     id: 'sarvam-rt', name: 'Sarvam Saaras realtime', env: 'SARVAM_API_KEY',
-    url: lang => `wss://api.sarvam.ai/speech-to-text-realtime/ws?${new URLSearchParams({ language_code: 'auto', model: 'saaras:v4', stream_type: 'balanced', mode: 'codemix', endpointing: 'vad', encoding: 'linear16', sample_rate: '16000', threshold: '0.3', silence_duration_ms: '500', min_speech_duration_ms: '250', prefix_padding_ms: '300' })}`,
+    url: lang => `wss://api.sarvam.ai/speech-to-text-realtime/ws?${new URLSearchParams({ language_code: lang === 'auto' ? 'auto' : LANG[lang] ?? 'auto', model: 'saaras:v4', stream_type: 'balanced', mode: 'codemix', endpointing: 'vad', encoding: 'linear16', sample_rate: '16000', threshold: '0.3', silence_duration_ms: '500', min_speech_duration_ms: '250', prefix_padding_ms: '300' })}`,
     headers: key => ({ 'Api-Subscription-Key': key }),
     audio: pcm => JSON.stringify({ event: 'audio_input', audio: pcm.toString('base64') }),
     end: () => JSON.stringify({ event: 'end' }),

@@ -174,13 +174,8 @@ export async function webhook(route, id, url, raw, headers) {
   const full = session.base + url;
   if (session.via === 'plivo') {
     const nonce = headers['x-plivo-signature-v3-nonce'], sig = headers['x-plivo-signature-v3'];
-    if (!plivoSignatureOk(full, params, nonce, sig) && !plivoSignatureOk(full, decodeForm(raw, false), nonce, sig)) {
-      // shortcut: V3 is checked from Plivo's docs only, not yet against a live call; until it is, a request that
-      // names this call's Plivo ids (returned only to us) on its unguessable per-call URL is accepted with a warning.
-      const known = (session.ref && params.RequestUUID === session.ref) || (session.callUuid && params.CallUUID === session.callUuid);
-      if (!known) return [403, 'text/plain', 'bad signature'];
-      console.warn(`plivo ${route}: signature mismatch, accepted on call id + Plivo call id (params: ${Object.keys(params).sort().join(',')})`);
-    }
+    // V3 verified against live Plivo calls (13 Dec 2026): a request that does not verify is refused.
+    if (!plivoSignatureOk(full, params, nonce, sig) && !plivoSignatureOk(full, decodeForm(raw, false), nonce, sig)) return [403, 'text/plain', 'bad signature'];
     session.callUuid ??= params.CallUUID;
   } else if (!signatureOk(full, params, headers['x-twilio-signature']) && !signatureOk(full, decodeForm(raw, false), headers['x-twilio-signature'])) {
     // shortcut: the trial's first voice request can fail the signature check; the unguessable per-call

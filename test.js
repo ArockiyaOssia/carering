@@ -328,6 +328,34 @@ assert.ok(!store.summaryDue());
   assert.ok(!callSystemPrompt({ patient: { ...rec, vars: {} }, plan: rec.plan, goal: 'g' }).includes("DOCTOR'S NOTES"));
   assert.ok(prompt.includes('morning: Glycomet 500 mg = white round, after food; Telma 40 mg = yellow oval, any time'), 'tablets listed by time of day, by look');
 }
+// Issue #6 fixes.
+{
+  // 8: call times are India time whatever the server's zone (Render is UTC).
+  assert.equal(new Date(store.nextSlot('morning', Date.UTC(2026, 11, 13, 6, 0))).toISOString(), '2026-12-14T02:30:00.000Z', '8 AM IST next day');
+  assert.equal(new Date(store.nextSlot('night', Date.UTC(2026, 11, 13, 6, 0))).toISOString(), '2026-12-13T15:30:00.000Z', '9 PM IST same day');
+  assert.equal(new Date(store.nextSlot('morning', Date.UTC(2026, 11, 13, 1, 0))).toISOString(), '2026-12-13T02:30:00.000Z', 'before 8 AM IST: today');
+  // 11: "stop calling me" on a call: opted out, pending calls cancelled, no new ones booked, back on only by the clinic.
+  const { startCall, step } = await import('./public/flows.js');
+  const ravi = { name: 'Ravi', phone: '9876500009', lang: 'ta', gender: 'M', doctor: 'Dr. Meena', langConfirmed: true, family: { phone: '+14155550123' },
+    plan: { medicines: [{ name: 'Telma', strength: '40 mg', times: ['morning'], food: 'any', days: 30, colour: 'yellow' }], warnings: [] } };
+  await store.savePrescription(ravi);
+  const s = startCall({ type: 'dose', p: store.patient(ravi.phone), slot: 'morning' });
+  step(s, { type: 'start' });
+  const o = step(s, { type: 'speech', text: 'இனிமே கால் பண்ணாதீங்க', conf: 0.9 });
+  assert.ok(o.end && o.effects.some(e => e.kind === 'optout'));
+  await store.recordCall({ pid: ravi.phone, type: 'dose', slot: 'morning', title: 't', lines: [], outcome: o.end, effects: store.cleanEffects(o.effects), channel: 'test' });
+  const r = store.patient(ravi.phone);
+  assert.ok(r.optedOut && /கால்/.test(r.optedOut.words));
+  assert.ok(!store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'pending calls cancelled');
+  store.schedule(ravi.phone, 'dose', Date.now() + 1000, 'morning');
+  assert.ok(!store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'nothing new booked');
+  await store.savePrescription(ravi);
+  assert.ok(store.patient(ravi.phone).optedOut, 'a re-saved prescription does not undo the opt-out');
+  store.setCalls(store.patient(ravi.phone), true);
+  assert.ok(!store.patient(ravi.phone).optedOut && store.db.jobs.some(j => j.pid === ravi.phone && j.status === 'pending'), 'the clinic turns calls back on');
+  // 6: a family number abroad keeps its own country code.
+  assert.equal(store.patient(ravi.phone).family.phone, '+14155550123');
+}
 store.reset();
 assert.equal(store.db.patients.length, 0);
 // Simulator reports are untrusted: only well-formed effects survive, alert flags and texts are checked.

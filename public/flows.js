@@ -6,7 +6,7 @@
 // step(session, input) -> { say: [{text, en, lang} | {system}], listen, end, effects, llm }
 //   input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'} | {type:'llm', intent, reply, ...}
 //   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
-import { classify, line, infoRequest, medMentions, timesSaid, langChoice, medsFor, FLAG_EN, isBackchannel } from './core.js';
+import { classify, line, infoRequest, medMentions, timesSaid, langChoice, medsFor, FLAG_EN, isBackchannel, YES_WORDS } from './core.js';
 
 // answer: for type 'answer', the doctor's reply to a patient's doubt, already in the patient's language { text, en, lang }.
 // intro: version of the doctor's recorded voice intro, played at the start of the explain call (null: none).
@@ -116,6 +116,13 @@ export function step(s, input) {
     add('doseThanks'); dose('taken'); return closing('taken');
   };
   const notTaken = who => {
+    // Not taken yet at tablet time: offer to wait on the line while they take it, once, before booking a call-back
+    // (a real call went straight to "I'll call back in 30 minutes" and hung up).
+    if (!s.retry && who !== 'other_person' && s.phase === 'dose' && !s.offered) {
+      s.offered = true; s.missing = s.missing?.length ? s.missing : [...s.meds]; s.took ??= [];
+      add('helpNow');
+      return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
+    }
     const some = s.took?.length > 0;
     if (s.retry) { add('bye'); dose(some ? 'partial' : 'missed', 'missed'); return finish(some ? 'partly taken: still missing some' : 'missed: still not taken'); }
     add(who === 'other_person' ? 'otherPerson' : 'doseLater');
@@ -181,10 +188,12 @@ export function step(s, input) {
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done
     if (speech.intent === 'red_flag') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; return onFlag(speech); }
+    if (speech.intent === 'stop_calls') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
     const short = input.text.trim().split(/\s+/).length <= 2;
     // "இல்ல", "no", "bye", "சரி", "ok", "ம்ம்": nothing else. Anything longer may be a question or a correction.
     const bye = /bye|thanks|thank|that'?s all|nothing|போதும்|அவ்வளவு|வச்சிடுங்க|தேங்க்ஸ்|நன்றி|ஒண்ணும் இல்ல|बस|धन्यवाद|थैंक|कुछ नहीं/i.test(input.text);
-    if (bye || (short && (isBackchannel(input.text) || ['not_taken', 'taken'].includes(speech.intent)))) return goodbye();
+    const agree = input.text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).every(w => YES_WORDS.includes(w) || isBackchannel(w));
+    if (bye || (short && (agree || ['not_taken', 'taken'].includes(speech.intent)))) return goodbye(); // "ஆ சரிங்க", "ok", "இல்ல": done
     // "இல்லை, நான் போடல" after a "taken": the yes was wrong (noise, or heard too early). Back to the dose.
     if (/^taken/.test(s.pending?.outcome ?? '') && speech.intent === 'not_taken' && input.text.trim().split(/\s+/).length >= 2) { s.pending = null; s.took = null; s.missing = null; s.phase = 'dose'; return notTaken(); }
     out.llm = { utterance: input.text, goal: goal(s), history: s.history.slice(-8) };
@@ -239,7 +248,7 @@ export function step(s, input) {
   }
   // keys
   if (input.type === 'key') {
-    if (['dose', 'confirm'].includes(s.phase)) return input.key === '1' ? taken() : input.key === '2' ? notTaken() : reask();
+    if (['dose', 'confirm', 'help'].includes(s.phase)) return input.key === '1' ? taken() : input.key === '2' ? notTaken() : reask();
     if (s.phase === 'med' && input.key === '9') return explainMedAgain();
     if (s.phase === 'qa') return closeExplain();
     return reask();
@@ -249,6 +258,8 @@ export function step(s, input) {
   // speech: danger words first, then "spell it / which tablet", then the expected answer, else the LLM
   if (!input.text) { if (++s.misses >= 2) return s.phase === 'med' ? wrongAnswer() : s.phase === 'qa' ? closeExplain() : keypad(); add('noise'); return listen(s.phase, s.phase === 'med' ? 'teachMed' : s.phase, s.phase === 'med' ? { label: 'teach-back' } : {}); }
   if (speech.intent === 'red_flag') return onFlag(speech);
+  // "Stop calling me": honoured at once, in any phase. The clinic sees it and can turn calls back on.
+  if (speech.intent === 'stop_calls') { s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
   const info = s.infos < 3 ? infoRequest(input.text) : null;
   if (info) {
     s.infos++;
@@ -273,6 +284,9 @@ export function step(s, input) {
     return keypad();
   }
   if (s.phase === 'help') {
+    // "ஆமா" / "சரி" to "can you take them now?" agrees to take them; "போட்டுட்டேன்" says it is done.
+    const agreeOnly = input.text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').trim().split(/\s+/).every(w => YES_WORDS.includes(w) || isBackchannel(w));
+    if (agreeOnly && !s.waiting) { s.waiting = true; add('helpWait'); return listen('help', 'yesno', { timeout: 45, label: 'taking it now' }); }
     if (speech.intent === 'taken') return taken();
     if (speech.intent === 'not_taken') return notTaken();
     return askLLM();
@@ -305,7 +319,7 @@ export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : s.type === 'answer' ? ['greet', 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
-    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore'];
+    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut'];
   const lines = keys.map(k => lineFor(s, k));
   if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });
   if (s.type === 'explain') {

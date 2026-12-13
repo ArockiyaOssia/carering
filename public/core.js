@@ -261,7 +261,13 @@ const NOT_TAKEN = ['innum illa', 'innum illai', 'illa', 'illai', 'illey', 'maran
   'இன்னும் இல்ல', 'இல்ல', 'இல்லை', 'மறந்துட்டேன்', 'சாப்பிடல', 'சாப்டல', 'எடுக்கல',
   'अभी नहीं', 'नहीं ली', 'नहीं', 'नही', 'भूल'];
 
+// "Stop calling me": consent is withdrawn; no more calls or messages until the clinic turns them back on.
+const STOP_CALLS = ["don't call", 'dont call', 'stop calling', 'no more calls', 'do not call', 'call pannadheenga', 'call panna vendam', 'koopidadheenga',
+  'கால் பண்ணாதீங்க', 'கால் பண்ண வேண்டாம்', 'கூப்பிடாதீங்க', 'கூப்பிட வேண்டாம்', 'போன் பண்ணாதீங்க', 'phone mat karo', 'call mat karo',
+  'फोन मत करो', 'फ़ोन मत करो', 'फोन मत कीजिए', 'कॉल मत करो', 'कॉल मत कीजिए', 'फोन मत करना'];
+
 const ENTRIES = [
+  ...STOP_CALLS.map(e => ['stop_calls', e]),
   ...Object.entries(RED).flatMap(([flag, list]) => list.map(e => ['red_flag', e, flag])),
   ...OTHER.map(e => ['other_person', e]),
   ...TAKEN.map(e => ['taken', e]),
@@ -281,6 +287,7 @@ export function classify(text) {
   }
   const red = hits.find(h => h.intent === 'red_flag');
   if (red) return { intent: 'red_flag', flag: red.flag, hits };
+  if (hits.some(h => h.intent === 'stop_calls')) return { intent: 'stop_calls', hits };
   if (hits.some(h => h.intent === 'other_person')) return { intent: 'other_person', hits };
   const yes = hits.some(h => h.intent === 'taken');
   const no = hits.some(h => h.intent === 'not_taken');
@@ -429,8 +436,8 @@ function lookText(lang, m) { // "white round tablet" in the patient's language
 }
 const medEn = m =>`${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
 
-const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'ஐயா' : 'அம்மா');
-const honourEn = p => (p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'ayya' : 'amma');
+const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'சார்' : 'மேடம்'); // "sir" / "madam": ஐயா sounded odd as an opener
+const honourEn = p => (p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'sir' : 'madam');
 const names = meds => meds.map(m => m.name).join(', ');
 // Tablets as an elder knows them: by colour first, then the name ("வெள்ளை கலர் Glycomet").
 const looks = (lang, meds) => meds.map(m => { const c = COLOURS[m.colour]; return c ? `${lang === 'en' ? c.en : lang === 'hi' ? `${c.hi} वाली` : `${c.ta} கலர்`} ${m.name}` : m.name; }).join(lang === 'en' ? ' and ' : lang === 'hi' ? ' और ' : ', ');
@@ -473,6 +480,7 @@ const TPL = {
   chooseLang: c => [`வணக்கம், நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன். தமிழ்ல பேசலாமா, இல்ல English-ல பேசலாமா?`, `नमस्ते, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ। हिंदी में बात करें, या English में?`, `Hello, I'm calling from ${c.doctor}'s clinic. Shall we talk in ${c.p.lang === 'hi' ? 'Hindi' : 'Tamil'} or English?`],
   langSet: c => ['சரி, தமிழ்லயே பேசறேன்.', 'ठीक है, हिंदी में ही बात करती हूँ।', "Sure, I'll speak in English."],
   checkMed: c => [`${tabletWord('ta', c.med)}, ${c.med.name}, எப்போ சாப்பிடுவீங்க ${honour(c.p)}?`, `${tabletWord('hi', c.med)}, ${c.med.name}, कब लेंगे जी?`, `When will you take the ${tabletWord('en', c.med)}, ${c.med.name}?`],
+  helpNow: c => [`பரவாயில்ல ${honour(c.p)}. இப்போ போட்டுக்கலாமா? நான் லைன்லயே இருக்கேன்.`, 'कोई बात नहीं जी। अभी ले लेंगे? मैं लाइन पर ही हूँ।', "No problem. Can you take them now? I'll stay on the line."],
   helpWait: c => [`சரி ${honour(c.p)}, இப்போ போட்டுட்டு சொல்லுங்க. நான் லைன்ல இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
   helpDone: c => [`சூப்பர் ${honour(c.p)}, இப்போ எல்லா மாத்திரையும் போட்டாச்சு. தேங்க்ஸ்.`, 'बढ़िया जी, अब सब दवाई ले ली। थैंक यू।', 'Great, now all the tablets are taken. Thank you.'],
   rightShort: c => [`சரி ${honour(c.p)}.`, 'सही जी।', 'Right.'],
@@ -480,6 +488,7 @@ const TPL = {
   anyDoubt: c => [`மாத்திரை பத்தி ஏதாவது டவுட் இருக்கா ${honour(c.p)}?`, 'दवाइयों के बारे में कोई डाउट है जी?', 'Any doubt about the tablets?'],
   doctorSays: c => [`${c.doctor} உங்க கேள்விக்கு பதில் சொல்லியிருக்காங்க ${honour(c.p)}.`, `${c.p.name} जी, ${c.doctor} ने आपके सवाल का जवाब दिया है।`, `${c.doctor} has answered your question.`],
   anyMore: () => ['வேற ஏதாவது கேக்கணுமா?', 'और कुछ पूछना है?', 'Anything else?'],
+  optOut: c => [`சரிங்க ${honour(c.p)}, இனிமே கூப்பிட மாட்டேன். ${c.doctor} கிட்ட சொல்லிடறேன். தேங்க்ஸ்.`, `ठीक है जी, अब फ़ोन नहीं करूँगी। ${c.doctor} को बता दूँगी। थैंक यू।`, `Alright, I won't call again. I'll let ${c.doctor} know. Thank you.`],
   endEarly: c => [`சரிங்க ${honour(c.p)}, அப்புறம் கூப்பிடுறேன். தேங்க்ஸ்.`, 'ठीक है जी, बाद में फ़ोन करूँगी। थैंक यू।', "Alright, I'll call again later. Thank you."],
 };
 export const LINE_KEYS = Object.keys(TPL);

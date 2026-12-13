@@ -70,7 +70,7 @@ const PLAN_JSON = `Reply with only a JSON object of this shape, nothing else:
 {"patient_name": "", "age": 0, "patient_phone": "", "language": "", "gender": "", "family_name": "", "family_relation": "", "family_phone": "", "medicines": [{"name": "", "strength": "", "times": ["morning"], "food": "any", "days": 0, "colour": "", "shape": "", "uncertain": []}], "warnings": []}`;
 
 const LANG_NAME = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
-const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'their name, politely' : p.gender === 'M' ? 'ஐயா (ayya)' : 'அம்மா (amma)');
+const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'their name, politely' : p.gender === 'M' ? 'சார் (sir)' : 'மேடம் (madam)');
 // How people really talk on the phone in India: code-mixed, not textbook. English words everyone uses
 // (tablet, colour, sugar, BP, doctor, morning, night, food, OK) stay English but are written in the
 // patient's script, because the voice reads that script; only medicine names stay in English letters.
