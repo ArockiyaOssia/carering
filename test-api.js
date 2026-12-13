@@ -176,5 +176,15 @@ try {
   assert.equal((await login('https://evil.example')).headers.get('location'), '/');
 } finally { child.kill(); }
 
+// The clinic name in Settings opens every call, in each language; without it, the doctor's clinic.
+{
+  const core = await import('./public/core.js');
+  const c = { p: { name: 'Jeeva', gender: 'M', lang: 'ta', clinic: 'Meena Diabetes Clinic' }, doctor: 'Dr. Meena', slot: 'morning', meds: [] };
+  assert.match(core.line('ta', 'doseHello', c).text, /நான் Meena Diabetes Clinic-ல இருந்து பேசுறேன்/);
+  assert.match(core.line('en', 'doseHello', { ...c, p: { ...c.p, lang: 'en', clinic: '' } }).text, /this is Dr\. Meena's clinic/);
+  [st, out] = await api('/api/settings', { clinicName: '  Meena Diabetes Clinic  ' });
+  assert.equal(out.clinicName, 'Meena Diabetes Clinic');
+}
+
 console.log('api checks passed');
 process.exit(0);

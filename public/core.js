@@ -437,6 +437,8 @@ const TA_SLOT = { morning: 'morning', afternoon: 'afternoon', night: 'night' };
 const TA_SPOKEN = { morning: 'Morning', afternoon: 'Afternoon', night: 'Night' };
 // A slot's call time as spoken: the patient's own ("07:30" -> "7:30 AM") or the clinic's ("8 AM").
 const callTime = (p, slot) => { const m = /^(\d{1,2}):(\d{2})$/.exec(p?.callTimes?.[slot] ?? ''); if (!m) return SLOT_TIME[slot].replace(':00', ''); const h = Number(m[1]); return `${h % 12 || 12}${m[2] !== '00' ? `:${m[2]}` : ''} ${h < 12 ? 'AM' : 'PM'}`; };
+// Who is calling: the clinic's name from Settings, or the doctor's clinic ("Dr. Meena clinic").
+const clinicOf = (c, lang) => c.p?.clinic || (lang === 'en' ? `${c.doctor}'s clinic` : lang === 'hi' ? `${c.doctor} के clinic` : `${c.doctor} clinic`);
 // "1:25 PM" in India time, as the voice says it.
 const nowIST = (at = Date.now()) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).format(at).replace(/\s?([ap])m$/i, (_, x) => ` ${x.toUpperCase()}M`);
 const HI_SLOT = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
@@ -485,7 +487,7 @@ const EN_FLAG = { giddy: 'Are you feeling giddy?', chest: 'Do you have chest pai
 
 // Each key: [Tamil, Hindi, English gloss]. ctx = { p, doctor, med, meds, slot, flag, warnings }.
 const TPL = {
-  greet: c => [`Hello ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} clinic-ல இருந்து பேசுறேன்.`, `Hello ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ।`, `Hello ${[c.p.name, honourEn(c.p)].filter(Boolean).join(' ')}, I'm calling from ${c.doctor}'s clinic.`],
+  greet: c => [`Hello ${c.p.name} ${honour(c.p)}, நான் ${clinicOf(c, 'ta')}-ல இருந்து பேசுறேன்.`, `Hello ${c.p.name} जी, मैं ${clinicOf(c, 'hi')} से बोल रही हूँ।`, `Hello ${[c.p.name, honourEn(c.p)].filter(Boolean).join(' ')}, I'm calling from ${clinicOf(c, 'en')}.`],
   intro: () => ['உங்க tablet எப்படி சாப்பிடணும்னு சொல்றேன்.', 'आपकी दवाइयाँ कैसे लेनी हैं, बताती हूँ।', 'Let me explain how to take your tablets.'],
   med: c => [medText('ta', c.med), medText('hi', c.med), medEn(c.med)],
   warn: c => [`${c.warnings.map(w => warnWord(w, 'ta')).join(', ')} இருந்தா உடனே hospital-க்கு போங்க, இல்லனா 108-க்கு call பண்ணுங்க.`, `${c.warnings.map(w => warnWord(w, 'hi')).join(', ')} हो तो तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए।`, `If you have ${c.warnings.join(', ')}, go to hospital at once or call 108.`],
@@ -497,8 +499,8 @@ const TPL = {
   close: c => [`சரிங்க ${honour(c.p)}, thanks. tablet time-க்கு நானே call பண்றேன். doubt இருந்தா அப்போ கேளுங்க.`, 'ठीक है जी, थैंक यू। दवाई के टाइम पर मैं ख़ुद call करूँगी। कोई डाउट हो तो तब पूछ लीजिए।', "Thank you. I'll call you at each tablet time; ask me any doubt then."],
   // A dose call opens like a person would: hello, who is calling and why, then one gentle question.
   doseHello: c => (c.retry
-    ? [`Hello ${honour(c.p)}, ${c.doctor} clinic-ல இருந்து திரும்ப call பண்றேன். ${TA_SLOT[c.slot]} tablets பத்தி கேக்க தான்.`, `Hello ${c.p.name} जी, ${c.doctor} के clinic से फिर से call किया है, ${c.slot} की tablets के लिए।`, `Hello ${c.p.name}, it's ${c.doctor}'s clinic again, about your ${c.slot} tablets.`]
-    : [`Hello ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} clinic-ல இருந்து பேசுறேன். உங்க ${TA_SLOT[c.slot]} tablets reminder-க்காக call பண்ணேன்.`, `Hello ${c.p.name} जी, मैं ${c.doctor} के clinic से बोल रही हूँ। आपकी ${c.slot} की tablets के reminder के लिए call किया है।`, `Hello ${c.p.name}, this is ${c.doctor}'s clinic. I'm calling about your ${c.slot} tablets.`]),
+    ? [`Hello ${honour(c.p)}, ${clinicOf(c, 'ta')}-ல இருந்து திரும்ப call பண்றேன். ${TA_SLOT[c.slot]} tablets பத்தி கேக்க தான்.`, `Hello ${c.p.name} जी, ${clinicOf(c, 'hi')} से फिर से call किया है, ${c.slot} की tablets के लिए।`, `Hello ${c.p.name}, it's ${clinicOf(c, 'en')} again, about your ${c.slot} tablets.`]
+    : [`Hello ${c.p.name} ${honour(c.p)}, நான் ${clinicOf(c, 'ta')}-ல இருந்து பேசுறேன். உங்க ${TA_SLOT[c.slot]} tablets reminder-க்காக call பண்ணேன்.`, `Hello ${c.p.name} जी, मैं ${clinicOf(c, 'hi')} से बोल रही हूँ। आपकी ${c.slot} की tablets के reminder के लिए call किया है।`, `Hello ${c.p.name}, this is ${clinicOf(c, 'en')}. I'm calling about your ${c.slot} tablets.`]),
   doseQuestion: c => (c.retry
     ? [`இப்போ ${looks('ta', c.meds)} எடுத்துக்கிட்டீங்களா?`, `अब ${looks('hi', c.meds)} ले लीं?`, `Have you taken the ${looks('en', c.meds)} now?`]
     : [`${looks('ta', c.meds)}${c.meds.length > 1 ? ', ரெண்டும்' : ''} எடுத்துக்கிட்டீங்களா?`, `${looks('hi', c.meds)}${c.meds.length > 1 ? ', दोनों' : ''} ले लीं?`, `Have you taken the ${looks('en', c.meds)}?`]),
@@ -522,7 +524,7 @@ const TPL = {
   checking: c => [`ஒரு minute ${honour(c.p)}, பார்க்கறேன்.`, 'एक मिनट जी, देखती हूँ।', 'One moment, let me check.'],
   // conversational explain call: one tablet at a time
   // The call opens in English and asks; the patient answers in the language they want (no keypad).
-  chooseLang: c => [`Hello ${c.p.name}, நான் ${c.doctor} clinic-ல இருந்து பேசுறேன். Tamil, Hindi, English, எதுல பேசலாம்?`, `Hello ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ। हिंदी, तमिल या इंग्लिश, किसमें बात करें?`, `Hello ${c.p.name}, I'm calling from ${c.doctor}'s clinic about your new tablets. Which language would you like, English, Tamil or Hindi?`],
+  chooseLang: c => [`Hello ${c.p.name}, நான் ${clinicOf(c, 'ta')}-ல இருந்து பேசுறேன். Tamil, Hindi, English, எதுல பேசலாம்?`, `Hello ${c.p.name} जी, मैं ${clinicOf(c, 'hi')} से बोल रही हूँ। हिंदी, तमिल या इंग्लिश, किसमें बात करें?`, `Hello ${c.p.name}, I'm calling from ${clinicOf(c, 'en')} about your new tablets. Which language would you like, English, Tamil or Hindi?`],
   langSet: c => ['சரி, தமிழ்ல பேசறேன்.', 'ठीक है, हिंदी में बात करती हूँ।', `Okay, I'll speak ${LANG_EN[c.p.lang] ?? 'Tamil'}.`],
   checkMed: c => [`${tabletWord('ta', c.med)}, ${c.med.name}, எப்போ சாப்பிடுவீங்க ${honour(c.p)}?`, `${tabletWord('hi', c.med)}, ${c.med.name}, कब लेंगे जी?`, `When will you take the ${tabletWord('en', c.med)}, ${c.med.name}?`],
   doseAskFamily: c => [`${honour(c.p)}, ${c.p.name} அவங்க ${TA_SLOT[c.slot]} tablet போட்டாங்களா? ${looks('ta', c.meds)}.`, `${honour(c.p)}, क्या ${c.p.name} जी ने ${HI_SLOT[c.slot]} की दवाई ले ली? ${looks('hi', c.meds)}।`, `Has ${c.p.name} taken the ${c.slot} tablets: the ${looks('en', c.meds)}?`],

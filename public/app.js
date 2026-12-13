@@ -867,7 +867,7 @@ async function report(call, s, out, jobId = null) {
 
 // Every call type runs the shared engine in flows.js: clear replies by rules, everything else through the LLM.
 async function runSimCall(p, type, slot = null, retry = false, jobId = null, answer = null) {
-  const s = startCall({ type, p, slot, retry, answer, intro: S.settings?.introAt ?? null });
+  const s = startCall({ type, p: { ...p, doctor: S.settings?.doctorName || p.doctor, clinic: S.settings?.clinicName || '' }, slot, retry, answer, intro: S.settings?.introAt ?? null }); // the names in Settings now
   prewarm(allLines(s));
   const call = openSim(p, callName({ type, slot, retry }));
   if (type === 'doubt') { simUI('waiting'); addLine(call, 'system', `Missed call from +91 ${p.phone}. Free call-back in a few seconds`); await wait(3000); }
@@ -1000,7 +1000,7 @@ async function saveSetting(body) {
 }
 function renderSettings() {
   const c = cfg(), st = S.settings ?? {};
-  for (const [sel, v] of [['#sDoctor', st.doctorName ?? ''], ['#sDoctorPhone', st.doctorPhone ?? '']]) if (document.activeElement !== $(sel)) $(sel).value = v;
+  for (const [sel, v] of [['#sDoctor', st.doctorName ?? ''], ['#sClinic', st.clinicName ?? ''], ['#sDoctorPhone', st.doctorPhone ?? '']]) if (document.activeElement !== $(sel)) $(sel).value = v;
   for (const b of $('#sVoice').children) {
     const on = Boolean(c.voices?.[b.dataset.voice]);
     b.disabled = !on;
@@ -1030,6 +1030,7 @@ function renderSettings() {
 }
 $('#sDoctor').addEventListener('change', e => saveSetting({ doctorName: e.target.value.trim() }));
 $('#sDoctorPhone').addEventListener('change', e => saveSetting({ doctorPhone: e.target.value.trim() }));
+$('#sClinic').addEventListener('change', e => saveSetting({ clinicName: e.target.value.trim() }));
 $('#sVoice').onclick = e => { const b = e.target.closest('[data-voice]'); if (b && !b.disabled) saveSetting({ voice: b.dataset.voice }); };
 $('#sNoiseStrength').addEventListener('input', e => { $('#sNoiseStrengthV').textContent = `${Math.round(e.target.value * 100)}%`; });
 $('#sNoiseGateDb').addEventListener('input', e => { $('#sNoiseGateDbV').textContent = e.target.value; });

@@ -285,7 +285,7 @@ function whenForCall(patient, plan, now = Date.now()) {
 export function callSystemPrompt({ patient, plan, goal }) {
   const lang = LANG_NAME[patient.lang] ?? 'Tamil';
   const honour = honourFor(patient);
-  return `You are the care-call nurse of ${patient.doctor}'s clinic, on a live phone call with ${patient.name}. ${patient.doctor} saw this patient, spoke the prescription, and asked you to call and make sure the tablets are taken right. Many patients are elderly, cannot read the strip, and know their tablets only by colour, shape and time of day. Sometimes a son, daughter or carer answers instead.
+  return `You are the care-call nurse of ${patient.clinic || `${patient.doctor}'s clinic`}, on a live phone call with ${patient.name}. ${patient.doctor} saw this patient, spoke the prescription, and asked you to call and make sure the tablets are taken right. Many patients are elderly, cannot read the strip, and know their tablets only by colour, shape and time of day. Sometimes a son, daughter or carer answers instead.
 
 RIGHT NOW: ${goal}
 
