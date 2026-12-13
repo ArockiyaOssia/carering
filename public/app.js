@@ -237,7 +237,7 @@ function appendText(t, reparse = true) {
 }
 
 $('#micBtn').onclick = async () => {
-  if (asking) return;
+  if (asking) return stopAsking();
   if (dictating) return stopDictation();
   if (cfg().stt && await ensureMic()) return dictateSarvam();
   if (SR) return dictateBrowser();
@@ -313,14 +313,15 @@ async function understand() {
 const ASK = {
   name: { q: "What is the patient's name?", hint: 'Say the name' },
   phone: { q: "What is the patient's mobile number?", hint: 'Say the 10-digit mobile number' },
-  lang: { q: 'Should we call in Tamil or Hindi?', hint: 'Say Tamil or Hindi' },
+  lang: { q: 'Should we call in English, Tamil or Hindi?', hint: 'Say English, Tamil or Hindi' },
 };
 const missingField = () => (!$('#pName').value.trim() ? 'name' : !/^[6-9]\d{9}$/.test($('#pPhone').value.trim()) ? 'phone' : !$('#pLang').value ? 'lang' : null);
 
 // One short spoken answer: Sarvam (with VAD) when available, else the browser recogniser.
-async function listenOnce(ms = 9000) {
+// onCancel gets a function that stops listening at once (the answer is then '').
+async function listenOnce(ms = 9000, onCancel = () => {}) {
   if (cfg().stt && await ensureMic()) {
-    const heard = await new Promise(res => mic.listen({ timeoutMs: ms, onEnd: res }));
+    const heard = await new Promise(res => onCancel(mic.listen({ timeoutMs: ms, onEnd: res })));
     return heard ? transcribe(heard.wav, 'en').catch(() => '') : '';
   }
   if (!SR) return '';
@@ -331,25 +332,30 @@ async function listenOnce(ms = 9000) {
     rec.onresult = e => { text = e.results[0][0].transcript; };
     rec.onend = () => res(text);
     rec.onerror = () => res('');
+    onCancel(() => { text = ''; rec.abort(); });
     rec.start();
   });
 }
 
-let asking = false;
+let asking = false, stopAsking = () => {};
 async function askForMissing() {
   if (asking || dictating || !draft) return;
   asking = true;
+  let stopped = false, cancelListen = () => {};
+  stopAsking = () => { stopped = true; cancelListen(); };
   try {
-    for (let tries = 0; tries < 4; tries++) {
+    for (let tries = 0; tries < 4 && !stopped; tries++) {
       const f = missingField();
       if (!f) break;
       $('#askLine').hidden = false;
       $('#askLine').innerHTML = `<span class="ask-dot"></span><b>CareRing:</b> ${esc(ASK[f].q)}`;
       $('#micHint').textContent = `${ASK[f].hint}… listening`;
       await speak(ASK[f].q, 'en');
-      setDictating(true, `${ASK[f].hint}… listening`);
-      const said = (await listenOnce()).trim();
+      if (stopped) break;
+      setDictating(true, `${ASK[f].hint}… listening. Tap the mic to stop.`);
+      const said = (await listenOnce(9000, c => { cancelListen = c; })).trim();
       setDictating(false);
+      if (stopped) break;
       if (!said) continue;
       if (f === 'phone') {
         const d = spokenDigits(said).replace(/\D/g, '').slice(-10);
@@ -370,8 +376,9 @@ async function askForMissing() {
     }
   } finally {
     asking = false;
-    $('#askLine').hidden = !missingField() ? true : $('#askLine').hidden;
-    setDictating(false);
+    stopAsking = () => {};
+    $('#askLine').hidden = stopped || !missingField() ? true : $('#askLine').hidden;
+    setDictating(false, stopped ? 'Mic stopped. Type the rest, or tap the mic to speak again.' : undefined);
   }
 }
 
@@ -625,15 +632,19 @@ function openAnswer(t, index) {
 }
 $('#ansText').addEventListener('input', () => { if (answering?.said) ansStep(); }); // changed words need a new check
 $('#ansCancel').onclick = () => $('#answerDlg').close();
+let ansRec = null; // the answer mic while it listens: a second tap stops it
 $('#ansMic').onclick = () => {
+  if (ansRec) return ansRec.stop();
   if (!SR) return note('#ansNote', 'This browser has no speech recognition. Dictate with Wispr Flow into the box.', 'warn');
-  const r = new SR();
+  const r = ansRec = new SR();
   r.lang = 'en-IN'; r.interimResults = false;
   r.onresult = e => { $('#ansText').value = `${$('#ansText').value} ${e.results[0][0].transcript}`.trim(); ansStep(); };
-  r.onend = () => note('#ansNote', '');
-  note('#ansNote', 'Listening…');
+  r.onend = () => { ansRec = null; $('#ansMic').textContent = 'Speak'; note('#ansNote', ''); };
+  $('#ansMic').textContent = 'Stop';
+  note('#ansNote', 'Listening… tap Stop when you are done.');
   r.start();
 };
+$('#answerDlg').addEventListener('close', () => ansRec?.abort());
 $('#answerForm').onsubmit = async e => {
   e.preventDefault();
   const text = $('#ansText').value.trim();
