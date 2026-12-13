@@ -1,7 +1,7 @@
 // Browser voice input for the phone simulator, built like a real voice agent's front end:
 // - microphone with the browser's echo cancellation, noise suppression and auto gain
 // - energy VAD with an adaptive noise floor (speech start after 120 ms, end after 800 ms of quiet)
-// - barge-in: a stricter VAD while the agent is talking, so the patient can interrupt
+// - barge-in: a stricter VAD while the agent is talking (louder, 350 ms), so the patient can interrupt
 // - 16 kHz mono WAV capture with 0.5 s pre-roll, ready for speech-to-text
 const RATE = 16000;
 const PRE_ROLL_FRAMES = 12; // ~0.5 s of 2048-sample frames at 48 kHz
@@ -44,7 +44,7 @@ export class Mic {
       this.below += ms; this.above = 0;
       if (!this.speaking) this.floor = this.floor * 0.97 + rms * 0.03; // learn the room's noise
     }
-    if (!this.speaking && this.above >= (this.strict ? 250 : 120)) { this.speaking = true; this.emit('start'); }
+    if (!this.speaking && this.above >= (this.strict ? 350 : 120)) { this.speaking = true; this.emit('start'); } // over the agent: 350 ms, so a quick "ji" or a cough never cuts it off
     if (this.speaking && this.below >= 800) { this.speaking = false; this.emit('end'); }
   }
 

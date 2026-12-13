@@ -1,5 +1,6 @@
 // Server-side state in one JSON file: patients and their plans, scheduled calls, call results,
 // doses, alerts, doubts and messages. The scheduler places calls even when no browser is open.
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +88,7 @@ export function reset(pids) {
 }
 
 const id = () => Math.random().toString(36).slice(2, 10);
+const newToken = () => randomBytes(18).toString('base64url'); // 144 bits: unguessable, safe in a URL
 export const patient = pid => db.patients.find(p => p.id === pid);
 
 // Next time a slot comes round (today if still ahead, else tomorrow).
@@ -136,36 +138,48 @@ async function message(pid, kind, to, text) {
 // "Save & send": store the plan, text the pharmacy, schedule the explain call and daily dose calls.
 export async function savePrescription(p) {
   const existing = patient(p.phone);
-  const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now() };
+  // familyToken: the private link for the family dashboard. It survives a re-saved prescription, so a link
+  // already sent to a son abroad keeps working.
+  const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken() };
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
   const pharmacy = db.settings.pharmacyPhone;
   const sms = await message(record.id, 'pharmacy', pharmacy,
     `CareRing Rx from ${record.doctor} for ${record.name}${record.age ? ` (${record.age})` : ''}, +91 ${record.phone}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWarning signs: ${record.plan.warnings.join(', ')}` : ''}`);
-  const at = Date.now() + EXPLAIN_DELAY_MS;
-  schedule(record.id, 'explain', at);
+  const at = record.explainCall === false ? null : Date.now() + EXPLAIN_DELAY_MS;
+  if (at) schedule(record.id, 'explain', at);
   const doses = activeSlots(record).map(slot => ({ slot, at: scheduleDose(record.id, slot) })).filter(d => d.at);
   save();
-  return { replaced: Boolean(existing), sms: { to: pharmacy, ...sms }, explainAt: at, doses };
+  return { pid: record.id, replaced: Boolean(existing), sms: { to: pharmacy, ...sms }, explainAt: at, doses };
 }
 
 const streak = pid => { let n = 0; const d = db.doses.filter(x => x.pid === pid); for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) n++; return n; };
 
 // A finished call (real or simulated): keep the transcript and apply what the call decided.
-export async function recordCall({ pid, type, slot, retry, title, lines, outcome, effects, channel, jobId }) {
+export async function recordCall({ pid, type, slot, retry, title, lines, outcome, effects, channel, jobId, stats }) {
   const p = patient(pid);
   if (!p) return;
   const at = Date.now();
-  db.calls.unshift({ id: id(), pid, type, slot, title, lines, outcome, channel, at });
+  // stats.turns: ms from the end of the patient's speech to the agent's first audio, per turn (streamed calls)
+  const turns = (stats?.turns ?? []).filter(Number.isFinite).slice(0, 40);
+  const callId = id();
+  db.calls.unshift({ id: callId, pid, type, slot, title, lines, outcome, channel, at, ...(turns.length && { replyMs: turns }) });
   db.calls.length = Math.min(db.calls.length, 80);
   if (jobId) { const j = db.jobs.find(x => x.id === jobId); if (j) j.status = 'done'; }
   // An explain call placed by hand makes the scheduled one unnecessary.
   if (type === 'explain') for (const j of db.jobs) if (j.pid === pid && j.type === 'explain' && ['pending', 'due'].includes(j.status)) j.status = 'done';
   let missed = false;
   for (const e of effects) {
-    if (e.kind === 'dose') { db.doses.push({ pid, slot, status: e.status, at }); missed ||= e.status === 'missed'; }
+    if (e.kind === 'dose') {
+      // Per tablet: which ones were taken, taken after help during the call, or not taken. Calls from before
+      // per-tablet records (and the simulator's old reports) only have the slot status: every tablet gets it.
+      const due = medsFor(p, slot, at).map(m => m.name);
+      const meds = Array.isArray(e.meds) && e.meds.length ? e.meds.filter(m => due.includes(m.name)) : due.map(name => ({ name, status: e.status === 'partial' ? 'unclear' : e.status === 'taken' ? 'taken' : e.status }));
+      db.doses.push({ pid, slot, status: e.status, at, meds, ...(e.said?.length && { said: e.said.slice(-4) }), callId });
+      missed ||= e.status === 'missed';
+    }
     else if (e.kind === 'teach') p.teach = e.status;
-    else if (e.kind === 'lang' && ['ta', 'hi'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
+    else if (e.kind === 'lang' && ['ta', 'hi', 'en'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
     else if (e.kind === 'asha') db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: e.text, at, status: 'listed' });
     else if (e.kind === 'retry') schedule(pid, type, at + RETRY_MS, slot, true);
     else if (e.kind === 'alert') {
@@ -190,13 +204,20 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
 
 // Outcomes reported by the browser simulator are untrusted: keep only well-formed effects.
 // An alert texts the family, so its flag and text are checked and capped too.
-const EFFECT_STATUS = { dose: ['taken', 'missed', 'unclear'], teach: ['passed', 'partly', 'no answer'] };
+const EFFECT_STATUS = { dose: ['taken', 'partial', 'missed', 'unclear'], teach: ['passed', 'partly', 'no answer'] };
+export const MED_STATUS = ['taken', 'helped', 'not_taken', 'missed', 'unclear'];
 export function cleanEffects(list) {
   const str = (v, n) => String(v ?? '').trim().slice(0, n);
   return (Array.isArray(list) ? list : []).slice(0, 10).map(e => {
     switch (e?.kind) {
-      case 'dose': case 'teach': return EFFECT_STATUS[e.kind].includes(e.status) ? { kind: e.kind, status: e.status } : null;
-      case 'lang': return ['ta', 'hi'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
+      case 'teach': return EFFECT_STATUS.teach.includes(e.status) ? { kind: e.kind, status: e.status } : null;
+      case 'dose': {
+        if (!EFFECT_STATUS.dose.includes(e.status)) return null;
+        const meds = (Array.isArray(e.meds) ? e.meds : []).slice(0, 12).filter(m => MED_STATUS.includes(m?.status) && str(m?.name, 40)).map(m => ({ name: str(m.name, 40), status: m.status }));
+        const said = (Array.isArray(e.said) ? e.said : []).slice(-4).map(t => str(t, 200)).filter(Boolean);
+        return { kind: 'dose', status: e.status, ...(meds.length && { meds }), ...(said.length && { said }) };
+      }
+      case 'lang': return ['ta', 'hi', 'en'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
       case 'asha': return str(e.text, 200) ? { kind: 'asha', text: str(e.text, 200) } : null;
       case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
@@ -260,4 +281,85 @@ export async function sendSummary(now = Date.now()) {
 export function summaryDue(now = Date.now()) {
   const d = new Date(now), mins = d.getHours() * 60 + d.getMinutes();
   return Boolean(db.settings.doctorPhone) && db.patients.length > 0 && mins >= 450 && mins < 720 && db.settings.summarySentOn !== d.toDateString();
+}
+
+// ---------- the family dashboard ----------
+// A son or daughter (often abroad) opens a private link and sees how their parent is doing with the tablets:
+// today slot by slot and tablet by tablet, the last 7 days, alerts, and questions sent to the doctor.
+// Read-only except "ask the doctor". The link token is the only key, so nothing here exposes other patients,
+// phone numbers or the clinic's settings.
+export const patientByToken = token => (typeof token === 'string' && token.length >= 20 ? db.patients.find(p => p.familyToken === token) : undefined);
+
+const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const SLOT_ORDER = ['morning', 'afternoon', 'night'];
+
+export function familyView(p, now = Date.now()) {
+  const today = dayKey(now), doses = db.doses.filter(d => d.pid === p.id);
+  const slotOn = (day, slot) => doses.filter(d => d.slot === slot && dayKey(d.at) === day).at(-1); // the latest call that day decides
+  const jobFor = slot => db.jobs.filter(j => j.pid === p.id && j.type === 'dose' && j.slot === slot && ['pending', 'due', 'calling'].includes(j.status) && dayKey(j.at) === today).sort((a, b) => a.at - b.at)[0];
+  const startOfDay = new Date(now); startOfDay.setHours(0, 0, 0, 0);
+  const slots = SLOT_ORDER.filter(slot => medsFor(p, slot, now).length).map(slot => {
+    const meds = medsFor(p, slot, now), d = slotOn(today, slot), job = jobFor(slot);
+    const at = new Date(startOfDay); at.setHours(SLOT_HOUR[slot]);
+    // before_start: the prescription began after this time today. no_call: the time passed and no call was made.
+    const state = d ? d.status : job?.status === 'calling' ? 'calling' : at.getTime() > now || job ? 'due' : at.getTime() < (p.savedAt ?? 0) ? 'before_start' : 'no_call';
+    return {
+      slot, time: SLOT_TIME[slot], state, at: d?.at ?? null, nextCallAt: d ? null : job?.at ?? null,
+      meds: meds.map(m => ({ name: m.name, strength: m.strength, colour: m.colour || null, shape: m.shape || null, food: m.food, status: d?.meds?.find(x => x.name === m.name)?.status ?? (d ? d.status : null) })),
+      said: d?.said ?? [],
+    };
+  });
+  const week = Array.from({ length: 7 }, (_, i) => {
+    const day = dayKey(now - (6 - i) * DAY_MS);
+    return { date: day, slots: Object.fromEntries(SLOT_ORDER.filter(s => medsFor(p, s, now - (6 - i) * DAY_MS).length).map(s => [s, slotOn(day, s)?.status ?? null])) };
+  });
+  const recent = doses.filter(d => d.at >= now - 7 * DAY_MS);
+  const allTaken = recent.filter(d => d.status === 'taken').length;
+  const longest = Math.max(0, ...p.plan.medicines.map(m => m.days || 0));
+  return {
+    patient: { name: p.name, doctor: p.doctor, lang: p.lang, relation: p.family?.relation || '', day: Math.floor((now - (p.savedAt ?? now)) / DAY_MS) + 1, days: longest || null, explained: p.teach },
+    today: { date: today, slots },
+    week,
+    adherence: recent.length ? Math.round((100 * allTaken) / recent.length) : null,
+    alerts: db.alerts.filter(a => a.pid === p.id && a.at >= now - 7 * DAY_MS).map(a => ({ flag: a.flag, text: FLAG_EN[a.flag] ?? FLAG_EN.other, at: a.at })),
+    questions: db.tickets.filter(t => t.pid === p.id).slice(0, 10).map(t => ({ question: t.question, from: t.from ?? 'patient', status: t.status, answer: t.answer?.en ?? t.answer?.text ?? null, at: t.at })),
+    plan: p.plan.medicines.map(m => ({ name: m.name, strength: m.strength, colour: m.colour || null, shape: m.shape || null, times: m.times, food: m.food, days: m.days })),
+  };
+}
+
+// The family asks the doctor something: it joins the doctor's questions, marked as from the family.
+export function familyQuestion(p, text) {
+  const q = String(text ?? '').trim().slice(0, 300);
+  if (q.length < 3) throw Object.assign(new Error('Write your question first'), { status: 400 });
+  if (db.tickets.filter(t => t.pid === p.id && t.from === 'family' && t.status === 'open').length >= 5) throw Object.assign(new Error('5 questions are already waiting for the doctor'), { status: 429 });
+  const t = { id: id(), pid: p.id, question: q, from: 'family', at: Date.now(), status: 'open' };
+  db.tickets.unshift(t);
+  save();
+  return { id: t.id, status: t.status };
+}
+
+// Patients saved before family links existed get one the first time it is needed.
+export function ensureFamilyToken(p) { if (!p.familyToken) { p.familyToken = newToken(); save(); } return p.familyToken; }
+
+// ---------- the doctor's notes for a patient's calls ----------
+// Short key/value notes the doctor sets from the dashboard ("call_name": "Paati", "next_visit": "20 Dec",
+// "note": "keep Glycomet even when sugar is normal"). They fill the notes slot of the call prompt, so the agent
+// can use them, but the prompt says they never change the tablets. Up to 8, capped, plain text only.
+export function setVars(p, vars) {
+  const out = {};
+  for (const [k, v] of Object.entries(vars && typeof vars === 'object' ? vars : {}).slice(0, 8)) {
+    const key = String(k).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 30), val = String(v ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+    if (key && val) out[key] = val;
+  }
+  p.vars = out;
+  save();
+  return out;
+}
+
+// Text the family their private dashboard link (on "Save & send" when a family number is given).
+export async function sendFamilyLink(p, url) {
+  if (!p.family?.phone || !url) return { status: 'not sent', error: p.family?.phone ? 'no public address' : 'no number' };
+  const r = await message(p.id, 'family', p.family.phone, `CareRing: ${p.doctor} has started ${p.name}'s tablet calls. See each day's tablets here: ${url}`);
+  save();
+  return r;
 }

@@ -1,7 +1,7 @@
 // CareRing browser app. 1) The doctor speaks the prescription, checks it, and presses Save & send.
 // 2) The server texts the pharmacy and schedules the calls. 3) Follow-ups shows what the calls found.
 // When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, activeSlots } from './core.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, isBackchannel, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, activeSlots } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 
@@ -26,7 +26,11 @@ let recording = null; // the doctor's voice intro being recorded: { stop, timer 
 const patient = id => S.patients.find(p => p.id === id);
 
 async function refresh() {
-  try { S = await (await fetch('/api/state')).json(); } catch { return; }
+  try {
+    const r = await fetch('/api/state');
+    if (r.status === 401) { location.reload(); return; } // clinic PIN on: the server shows its sign-in page
+    S = await r.json();
+  } catch { return; }
   renderProviders();
   renderFollowups();
 }
@@ -36,9 +40,9 @@ function renderProviders() {
   const c = cfg(), browserTamil = Boolean(voiceFor('ta'));
   const chips = [
     ['Wispr Flow', true],
-    [c.voice ? 'Sarvam voice' : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
+    [c.voice ? `${c.voiceName ?? 'AI'} voice` : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
     [c.llm ? c.llm : 'AI key not set', Boolean(c.llm)],
-    [c.phone ? `${c.provider} calls${c.sms ? ' + SMS' : ''}` : 'Calls simulated (phone key not set)', c.phone],
+    [c.phone ? `${c.provider} calls${c.stream ? ' (live audio)' : ''}${c.sms ? ' + SMS' : ''}` : 'Calls simulated (phone key not set)', c.phone],
   ];
   $('#providers').innerHTML = chips.map(([t, on]) => `<span class="prov ${on ? 'on' : ''}">${esc(t)}</span>`).join('');
   const open = S.alerts.length + S.tickets.filter(t => t.status === 'open').length;
@@ -88,6 +92,7 @@ async function speakSarvam(text, lang, bargeIn) {
 function playAudio(url, bargeIn) {
   return new Promise((resolve, reject) => {
     const a = new Audio(url);
+    const fade = fader(a);
     let off = null;
     const done = result => { off?.(); mic.strict = false; resolve(result); };
     a.onended = () => done('done');
@@ -96,9 +101,27 @@ function playAudio(url, bargeIn) {
       if (!bargeIn || !micOn || !$('#bargeIn').checked) return;
       mic.strict = true;
       const t0 = performance.now();
-      off = mic.on('start', () => { if (performance.now() - t0 > 600) { a.pause(); done('interrupted'); } }); // skip our own onset
+      off = mic.on('start', () => { if (performance.now() - t0 > 600) { fade(); done('interrupted'); } }); // skip our own onset
     }).catch(reject);
   });
+}
+
+// The agent's voice goes through a gain node, so a barge-in fades it out over 50 ms on a raised-cosine
+// curve instead of stopping mid-waveform (a click). Same curve as the phone line (audio.js).
+let outCtx = null;
+const FADE_S = 0.05;
+const FADE_CURVE = Float32Array.from({ length: 64 }, (_, i) => 0.5 + 0.5 * Math.cos(Math.PI * i / 63));
+function fader(audio) {
+  try {
+    outCtx ??= new AudioContext();
+    if (outCtx.state === 'suspended') outCtx.resume().catch(() => {});
+    const gain = outCtx.createGain();
+    outCtx.createMediaElementSource(audio).connect(gain).connect(outCtx.destination);
+    return () => {
+      try { gain.gain.cancelScheduledValues(outCtx.currentTime); gain.gain.setValueCurveAtTime(FADE_CURVE, outCtx.currentTime, FADE_S); } catch { audio.pause(); return; }
+      setTimeout(() => audio.pause(), FADE_S * 1000 + 20);
+    };
+  } catch { return () => audio.pause(); }
 }
 
 async function speak(text, lang, bargeIn = false) {
@@ -320,15 +343,20 @@ const ASK = {
 const missingField = () => (!$('#pName').value.trim() ? 'name' : !/^[6-9]\d{9}$/.test($('#pPhone').value.trim()) ? 'phone' : !$('#pLang').value ? 'lang' : null);
 
 // One short spoken answer: Sarvam (with VAD) when available, else the browser recogniser.
+let askStopped = false, askCancel = null;
+// The doctor typed the field, saved, or started over: stop asking out loud.
+function stopAsking() { askStopped = true; askCancel?.(); askCancel = null; setDictating(false); $('#askLine').hidden = true; }
 async function listenOnce(ms = 9000) {
   if (cfg().stt && await ensureMic()) {
-    const heard = await new Promise(res => mic.listen({ timeoutMs: ms, onEnd: res }));
+    const heard = await new Promise(res => { askCancel = mic.listen({ timeoutMs: ms, onEnd: res }); });
+    askCancel = null;
     return heard ? transcribe(heard.wav, 'en').catch(() => '') : '';
   }
   if (!SR) return '';
   return new Promise(res => {
     const rec = new SR();
     rec.lang = 'en-IN';
+    askCancel = () => rec.abort();
     let text = '';
     rec.onresult = e => { text = e.results[0][0].transcript; };
     rec.onend = () => res(text);
@@ -341,8 +369,9 @@ let asking = false;
 async function askForMissing() {
   if (asking || dictating || !draft) return;
   asking = true;
+  askStopped = false;
   try {
-    for (let tries = 0; tries < 4; tries++) {
+    for (let tries = 0; tries < 4 && !askStopped; tries++) {
       const f = missingField();
       if (!f) break;
       $('#askLine').hidden = false;
@@ -350,8 +379,10 @@ async function askForMissing() {
       $('#micHint').textContent = `${ASK[f].hint}… listening`;
       await speak(ASK[f].q, 'en');
       setDictating(true, `${ASK[f].hint}… listening`);
+      if (askStopped) break;
       const said = (await listenOnce()).trim();
       setDictating(false);
+      if (askStopped) break;
       if (!said) continue;
       if (f === 'phone') {
         const d = spokenDigits(said).replace(/\D/g, '').slice(-10);
@@ -385,6 +416,8 @@ function fillPatient(p) {
   updateSend();
 }
 for (const sel of ['#pName', '#pAge', '#pPhone', '#pLang', '#pGender', '#fName', '#fPhone']) $(sel).addEventListener('input', () => { edited.add(sel); updateSend(); });
+// Typing the field CareRing is asking about answers it: stop the spoken question once nothing is missing.
+for (const sel of ['#pName', '#pPhone', '#pLang']) $(sel).addEventListener('input', () => { if (asking && !missingField()) stopAsking(); });
 
 const TIME_LABEL = { morning: '☀ Morning', afternoon: '◐ Afternoon', night: '☾ Night' };
 function renderMeds(animate) {
@@ -467,6 +500,7 @@ $('#pharmacy').addEventListener('change', async e => {
 
 $('#sendBtn').onclick = async () => {
   if (problems().length) return;
+  stopAsking();
   $('#sendBtn').disabled = true;
   $('#sendBtn').textContent = 'Sending…';
   const body = {
@@ -504,6 +538,7 @@ function showSent(b, j) {
   refresh();
 }
 $('#newBtn').onclick = () => {
+  stopAsking();
   $('#dictation').value = ''; draft = null; edited.clear();
   for (const sel of ['#pName', '#pAge', '#pPhone', '#fName', '#fPhone', '#warnings']) $(sel).value = '';
   $('#pLang').value = ''; $('#sent').hidden = true; $('#review').hidden = true; $('#askLine').hidden = true; note('#parseNote', '');
@@ -792,20 +827,23 @@ async function agentSays(call, p, text, en, bargeIn = false, lang = p.lang) {
   return speak(text, lang, bargeIn);
 }
 // Says the lines in order; stops early if the patient interrupts (barge-in).
+// Returns null, or when cut off, the lines the patient has not fully heard (the cut one first).
 async function sayAll(call, p, items, bargeIn = false) {
-  for (const l of items) {
+  for (let i = 0; i < items.length; i++) {
+    const l = items[i];
     if (l.system) { addLine(call, 'system', l.system); continue; }
     if (l.audio === 'intro') { // the doctor's own recorded voice
       addLine(call, 'agent', `🎙 ${l.en}`);
       $('#simScreen').classList.add('speaking');
       const r = await playAudio(`/intro.wav?v=${S.settings?.introAt}`, bargeIn).catch(() => 'done').finally(() => $('#simScreen').classList.remove('speaking'));
-      if (r === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
+      if (r === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent fades out and listens'); return items.slice(i + 1).filter(x => !x.system); }
       await wait(300);
       continue;
     }
-    if (await agentSays(call, p, l.text, l.en, bargeIn, l.lang ?? p.lang) === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent stops and listens'); return; }
+    if (await agentSays(call, p, l.text, l.en, bargeIn, l.lang ?? p.lang) === 'interrupted') { addLine(call, 'system', 'Patient interrupted: agent fades out and listens'); return items.slice(i).filter(x => !x.system); }
     await wait(150); // natural pause between sentences
   }
+  return null;
 }
 async function hear(call, p, listen = {}) {
   // At least 15 s in the simulator: someone reading and tapping a reply chip is slower than someone talking.
@@ -841,10 +879,17 @@ async function runSimCall(p, type, slot = null, retry = false, jobId = null, ans
     out = await drive(s, { type: 'start' }, talk);
     for (;;) {
       effects.push(...out.effects);
-      await sayAll(call, s.p, out.say, !out.end);
+      let cut = await sayAll(call, s.p, out.say, !out.end);
       if (out.end) break;
       setChips(out.listen.chips && CHIPS[out.listen.chips] ? CHIPS[out.listen.chips](s.p, s) : []);
-      out = await drive(s, await hear(call, s.p, out.listen), talk);
+      let reply = await hear(call, s.p, out.listen);
+      // Only "haan" / "ம்ம்" over an explanation (not over the final question): carry on from the cut line.
+      while (cut?.length > 1 && reply.type === 'speech' && isBackchannel(reply.text)) {
+        addLine(call, 'system', 'Only listening ("haan"): agent carries on');
+        cut = await sayAll(call, s.p, cut, true);
+        reply = await hear(call, s.p, out.listen);
+      }
+      out = await drive(s, reply, talk);
     }
   }
   return report(call, s, { ...out, effects }, jobId);
@@ -885,7 +930,7 @@ const noise = p => ({ text: p.lang === 'hi' ? 'हम्म… ले…' : 'ம
 const timesTa = { morning: 'காலையில', afternoon: 'மதியம்', night: 'ராத்திரி' }, timesHi = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
 const otherTimes = t => SLOTS.filter(x => !t.includes(x)).slice(0, 1);
 const CHIPS = {
-  lang: () => [chip('தமிழ்', 'Tamil'), chip('हिंदी', 'Hindi')],
+  lang: p => [chip(p.lang === 'hi' ? 'हिंदी' : 'தமிழ்', p.lang === 'hi' ? 'Hindi' : 'Tamil'), chip('English', 'English')],
   teachMed: (p, s) => {
     const m = s.meds[s.i], hi = p.lang === 'hi', say = t => t.map(x => (hi ? timesHi : timesTa)[x]).join(hi ? ' और ' : ' ');
     return [chip(say(m.times), 'right answer'), chip(say(otherTimes(m.times)), 'wrong answer'),

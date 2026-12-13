@@ -2,14 +2,17 @@
 // The patient answers by voice or keypad (1 = taken, 2 = not yet, 9 = repeat).
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { startCall, drive, allLines, noAnswer } from './public/flows.js';
-import { converse } from './llm.js';
+import { converse, converseStream } from './llm.js';
+import { wavToPcm } from './audio.js';
 import { classify } from './public/core.js';
-import { tts, prewarm } from './voice.js';
+import { tts, prewarm, voiceReady } from './voice.js';
+import { StreamCall, fillerLines } from './stream.js';
 
-const LANG = { ta: 'ta-IN', hi: 'hi-IN' };
+const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
 const HINTS = { // words patients say, to bias the phone line's speech recognition
   ta: ['எடுத்துட்டேன்', 'சாப்டேன்', 'இன்னும் இல்ல', 'ஆமா', 'இல்ல', 'தலை சுத்துது', 'நெஞ்சு வலி', 'ஸ்பெல்லிங்', 'புரியல'],
   hi: ['ले ली', 'खा ली', 'अभी नहीं', 'हाँ', 'नहीं', 'चक्कर', 'सीने में दर्द', 'स्पेलिंग', 'समझ नहीं'],
+  en: ['taken', 'not yet', 'yes', 'no', 'morning', 'night', 'after food', 'giddy', 'chest pain', 'repeat'],
 };
 const sessions = new Map(); // shortcut: in memory, lost on restart; fine for a demo server
 const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWILIO_AUTH_TOKEN, from: process.env.TWILIO_FROM });
@@ -17,7 +20,9 @@ const env = () => ({ sid: process.env.TWILIO_ACCOUNT_SID, token: process.env.TWI
 const plivo = () => ({ id: process.env.PLIVO_AUTH_ID, token: process.env.PLIVO_AUTH_TOKEN, from: String(process.env.PLIVO_FROM ?? '').replace(/\D/g, '') });
 // Plivo wins when both are set: it has Indian numbers and costs a fraction of Twilio's India rate.
 export const phoneProvider = () => { const p = plivo(), e = env(); return p.id && p.token && p.from ? 'Plivo' : e.sid && e.token && e.from ? 'Twilio' : null; };
-export const phoneReady = () => Boolean(phoneProvider() && process.env.SARVAM_API_KEY);
+export const phoneReady = () => Boolean(phoneProvider() && voiceReady());
+// Plivo calls stream audio both ways (stream.js) unless PHONE_STREAM=off; Twilio keeps the XML turn-by-turn path.
+const streaming = via => via === 'plivo' && process.env.PHONE_STREAM !== 'off';
 const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
@@ -45,7 +50,11 @@ async function twiml(session, out) {
     if (l.system) { session.lines.push({ who: 'system', text: l.system }); continue; }
     if (l.audio === 'intro') { session.lines.push({ who: 'agent', text: l.en }); audio += `<Play>${xml(`${base}/intro.wav?v=${s.intro}`)}</Play>`; continue; }
     session.lines.push({ who: 'agent', text: l.text, en: l.en });
-    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch { audio += session.via === 'plivo' ? `<Speak>${xml(l.en)}</Speak>` : `<Say>${xml(l.en)}</Say>`; }
+    try { audio += `<Play>${xml(`${base}/tts/${await tts(l.text, l.lang ?? s.p.lang)}.mp3`)}</Play>`; } catch {
+      // No voice provider answered: the carrier's own voice, in Hindi when the line is Hindi (both carriers speak hi-IN), else the English gloss.
+      const hi = (l.lang ?? s.p.lang) === 'hi', text = hi ? l.text : l.en ?? l.text;
+      audio += session.via === 'plivo' ? `<Speak language="${hi ? 'hi-IN' : 'en-IN'}">${xml(text)}</Speak>` : `<Say language="${hi ? 'hi-IN' : 'en-IN'}">${xml(text)}</Say>`;
+    }
   }
   session.effects.push(...out.effects);
   let body;
@@ -98,11 +107,12 @@ export async function placeCall(base, { p, type, slot, retry, answer, intro }, o
   const via = phoneProvider() === 'Plivo' ? 'plivo' : 'twilio';
   const id = randomUUID();
   const s = startCall({ type, p, slot, retry, answer, intro });
-  const session = { id, via, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone };
+  const session = { id, via, s, base, lines: [], effects: [], end: null, status: 'preparing audio', onDone, stream: streaming(via) };
   sessions.set(id, session);
-  // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
-  const lines = allLines(s);
-  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang);
+  // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds, and a streamed
+  // call should never wait on a voice provider for a line it could have known in advance.
+  const lines = [...allLines(s), ...(session.stream ? fillerLines(s.p.lang) : [])];
+  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.stream ? 'pcm' : 'mp3');
   let r;
   if (via === 'plivo') {
     const { id: authId, token, from } = plivo();
@@ -135,10 +145,17 @@ export async function placeCall(base, { p, type, slot, retry, answer, intro }, o
 }
 
 // The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit (Plivo: 60 s) still has room for the audio.
+const who = s => ({ name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor, vars: s.p.vars });
 const talk = s => req => Promise.race([
-  converse({ patient: { name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor }, plan: s.p.plan, ...req }),
+  converse({ patient: who(s), plan: s.p.plan, ...req }),
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
 ]);
+// Streamed calls: the reply comes sentence by sentence (stream.js plays each one as it arrives and times the turn out itself).
+const talkStream = s => (req, onSentence) => converseStream({ patient: who(s), plan: s.p.plan, ...req }, onSentence);
+
+// The doctor's recorded voice intro, set by server.js (it lives in the state, which phone.js does not import).
+let introWav = () => null;
+export const setIntroSource = fn => { introWav = fn; };
 
 // Twilio and Plivo webhooks. Returns [status, contentType, body].
 // Form bodies can be decoded with or without turning '+' into a space; the provider signs the original values.
@@ -173,6 +190,10 @@ export async function webhook(route, id, url, raw, headers) {
   if (route === 'voice') {
     session.status = 'in call';
     session.answered = true;
+    if (session.stream) {
+      const ws = `${session.base.replace(/^http/, 'ws')}/plivo/stream?id=${id}`;
+      return [200, 'text/xml', `<?xml version="1.0" encoding="UTF-8"?><Response><Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-l16;rate=16000" streamTimeout="900">${xml(ws)}</Stream></Response>`];
+    }
     return [200, 'text/xml', await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
@@ -195,4 +216,30 @@ export async function webhook(route, id, url, raw, headers) {
     finish(session, `not answered (${why})`);
   } else if (!session.end && (st === 'completed' || session.via === 'plivo')) finish(session, 'patient hung up');
   return [200, 'text/xml', '<Response/>'];
+}
+
+// Plivo opened the media stream for a call we placed: run the call on it (stream.js).
+export function attachStream(id, ws) {
+  const session = sessions.get(id);
+  if (!session?.stream || !session.answered || session.socket || session.end) return false;
+  session.socket = ws;
+  const call = new StreamCall({
+    ws, session, talk: talkStream(session.s),
+    deps: { intro: () => { const b64 = introWav(); return b64 ? wavToPcm(Buffer.from(b64, 'base64')) : null; } },
+    finish: outcome => { session.stats = call.stats; finish(session, outcome); },
+    hangup: () => hangupCall(session),
+  });
+  ws.on('message', raw => call.onMessage(String(raw)));
+  ws.on('close', () => call.close('patient hung up'));
+  ws.on('error', e => console.warn(`stream ${id}: ${e.message}`));
+  return true;
+}
+
+// End a Plivo call from our side (after the goodbye has played).
+async function hangupCall(session) {
+  const { id: authId, token } = plivo();
+  const uuid = session.callUuid;
+  if (!uuid) { session.socket?.close(); return; }
+  const r = await fetch(`https://api.plivo.com/v1/Account/${authId}/Call/${encodeURIComponent(uuid)}/`, { method: 'DELETE', headers: { authorization: basic(authId, token) }, signal: AbortSignal.timeout(10_000) });
+  if (!r.ok && r.status !== 404) throw new Error(`Plivo hangup ${r.status}`);
 }
