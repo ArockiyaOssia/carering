@@ -293,7 +293,7 @@ const SIGNALS = {
   // Cannot find a tablet ("மஞ்சள் கிடைக்கல"): describe it by look; still not found, it may be a substitute: the doctor hears.
   notFound: ['கிடைக்கல', 'கிடைக்கலை', 'காணோம்', 'காணல', 'இல்லையே', "can't find", 'cannot find', "couldn't find", 'not there', 'not finding', 'मिल नहीं', 'नहीं मिल', 'नहीं मिली', 'kidaikala', 'kaanom'],
   // "Which tablet do I take now?": answered from the prescription by rule, never by the model (it once left a tablet out).
-  which: ['என்ன மாத்திரை போடணும்', 'என்ன மாத்', 'என்ன பண்ணனும்', 'என்ன பண்ணணும்', 'என்ன போடணும்', 'அதை மட்டும் சொல்லு', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
+  which: ['என்ன மாத்திரை போடணும்', 'என்ன மாத்', 'என்ன போடணும்', 'அதை மட்டும் சொல்லு', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
     'which tablet', 'what tablet', 'which one', 'what should i take', 'what do i take', 'tell me which', 'क्या लेना है', 'कौन सी लूं', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
   // "Can you hear me?": say yes first.
   timeNow: ['டைம் என்ன', 'டைம் எவ்வளவு', 'மணி என்ன', 'மணி எத்தனை', 'எத்தனை மணி', 'what time is it', "what's the time", 'what is the time', 'कितने बजे', 'टाइम क्या', 'time kya', 'mani enna', 'time enna'],
@@ -433,6 +433,8 @@ const TA_UM = { morning: 'morning-உம்', afternoon: 'afternoon-உம்', 
 const TA_ONLY = { morning: 'morning மட்டும்', afternoon: 'afternoon மட்டும்', night: 'night மட்டும்' };
 const TA_SLOT = { morning: 'morning', afternoon: 'afternoon', night: 'night' };
 const TA_SPOKEN = { morning: 'Morning', afternoon: 'Afternoon', night: 'Night' };
+// A slot's call time as spoken: the patient's own ("07:30" -> "7:30 AM") or the clinic's ("8 AM").
+const callTime = (p, slot) => { const m = /^(\d{1,2}):(\d{2})$/.exec(p?.callTimes?.[slot] ?? ''); if (!m) return SLOT_TIME[slot].replace(':00', ''); const h = Number(m[1]); return `${h % 12 || 12}${m[2] !== '00' ? `:${m[2]}` : ''} ${h < 12 ? 'AM' : 'PM'}`; };
 // "1:25 PM" in India time, as the voice says it.
 const nowIST = (at = Date.now()) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).format(at).replace(/\s?([ap])m$/i, (_, x) => ` ${x.toUpperCase()}M`);
 const HI_SLOT = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
@@ -524,7 +526,7 @@ const TPL = {
     [`दवाई ले ली ${honour(c.p)}?`, `${HI_SLOT[c.slot]} की tablet हो गई ${honour(c.p)}?`, `तो, दवाई ली या नहीं ${honour(c.p)}?`][(c.n ?? 0) % 3],
     [`So, have you taken them?`, `Done with the ${c.slot} tablets?`, `Have you had them yet?`][(c.n ?? 0) % 3]],
   // "When do you call tomorrow?": every call time (or the ones asked about).
-  nextCall: c => { const all = activeSlots(c.p), t = (c.times ?? all).filter(x => all.includes(x)); const list = (t.length ? t : all).map(x => `${x} ${SLOT_TIME[x].replace(':00', '')}`);
+  nextCall: c => { const all = activeSlots(c.p), t = (c.times ?? all).filter(x => all.includes(x)); const list = (t.length ? t : all).map(x => `${x} ${callTime(c.p, x)}`);
     return [`தினமும் ${list.join(', ')}-க்கு call பண்றேன் ${honour(c.p)}.`, `रोज़ ${list.join(', ')} पर call करूँगी ${honour(c.p)}।`, `I call every day at ${list.join(', ')}.`]; },
   // "What time is it?": the time now in India, and which call this is.
   timeNow: c => [`இப்போ ${nowIST()} ${honour(c.p)}. இது ${c.slot ? `${TA_SLOT[c.slot]} tablets-க்கான` : 'clinic'} call.`, `अभी ${nowIST()} बजे हैं ${honour(c.p)}। यह ${c.slot ? `${HI_SLOT[c.slot]} की tablets की` : 'clinic की'} call है।`, `It's ${nowIST()} now. This is your ${c.slot ? `${c.slot} tablets` : 'clinic'} call.`],
@@ -535,7 +537,7 @@ const TPL = {
     c.yes ? `हाँ ${honour(c.p)}, ${looks('hi', [c.med])}।${c.rest?.length ? ` साथ में ${looks('hi', c.rest)}।` : ''}` : `नहीं ${honour(c.p)}, अभी ${looks('hi', c.meds)}।`,
     c.yes ? `Yes, the ${looks('en', [c.med])}.${c.rest?.length ? ` And the ${looks('en', c.rest)}.` : ''}` : `No, now it's the ${looks('en', c.meds)}.`],
   // Tablets by time of day, for "which tablets tomorrow / at night?"
-  scheduleAll: c => [(c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${TA_SPOKEN[t]}-க்கு ${m.map(x => `${lookText('ta', x)} ${x.name}`).join(', ')}`).join('. ') + '.' + (c.times?.length === 1 && c.times[0] !== c.slot ? ` ${c.times[0]} ${SLOT_TIME[c.times[0]].replace(':00', '')}-க்கு call பண்ணி remind பண்றேன்.` : ''),
+  scheduleAll: c => [(c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${TA_SPOKEN[t]}-க்கு ${m.map(x => `${lookText('ta', x)} ${x.name}`).join(', ')}`).join('. ') + '.' + (c.times?.length === 1 && c.times[0] !== c.slot ? ` ${c.times[0]} ${callTime(c.p, c.times[0])}-க்கு call பண்ணி remind பண்றேன்.` : ''),
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${HI_SLOT[t]}: ${m.map(x => `${lookText('hi', x)} ${x.name}`).join(', ')}`).join('। ') + '।',
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${t[0].toUpperCase() + t.slice(1)}: ${m.map(x => `the ${lookText('en', x)}, ${x.name}`).join('; ')}`).join('. ') + '.'],
   // Waiting on the line, said once in full, then short and varied (it was said six times on a real call).

@@ -50,6 +50,13 @@ assert.ok(store.db.jobs.some(j => j.pid === saroja.id && j.slot === 'night'), 'n
 // The patient asked that the family not get updates: the plan text is not sent, a danger alert still is.
 assert.ok(!store.db.messages.some(m => m.pid === saroja.id && m.status !== 'not sent' && m.kind === 'family'), 'no family update');
 
+// The family view respects "no family updates": danger alerts only, no tablets.
+let fv = store.familyView(store.patient('9876500001'));
+assert.ok(fv.limited && fv.today === null && fv.plan.length === 0);
+// A question about something else is not "which tablet" (it goes to the model, then the doctor).
+const core = await import('./public/core.js');
+assert.ok(!core.signals('BP அதிகமா இருந்தா என்ன பண்ணனும்?').which && core.signals('இப்ப நான் என்ன மாத்தறது பண்ணனும்?').which);
+
 // 2. A second patient on the same phone gets "<phone>-2"; the lookup shows both; re-saving keeps each one.
 [st, out] = await api('/api/prescriptions', rx({ name: 'Raman', gender: 'M', guardians: [] }));
 assert.equal(out.pid, '9876500001-2');
@@ -116,6 +123,10 @@ const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
 [st, out] = await api(`/api/patients/${saroja.id}/care`, { pausedUntil: until });
 assert.ok(store.db.jobs.filter(j => j.pid === saroja.id && j.type === 'dose' && j.status === 'pending' && !j.retry).every(j => j.at >= Date.parse(until)), 'no call during the pause');
 assert.equal((await api('/api/patients/1111111111/care', {}))[0], 404);
+
+const { startCall, step } = await import('./public/flows.js');
+const c7 = startCall({ type: 'dose', p: { ...store.patient(saroja.id), langConfirmed: true }, slot: 'morning' }); step(c7, { type: 'start' });
+assert.match(step(c7, { type: 'speech', text: 'நாளைக்கு morning எப்போ call பண்ணுவீங்க?', conf: 0.9 }).say[0].text, /morning 7:30 AM-க்கு call/, 'the spoken call time is her own');
 
 // 8. Pharmacy: search, then a substitute changes how calls describe the tablet.
 [st, out] = await api('/api/pharmacy?q=saroja');

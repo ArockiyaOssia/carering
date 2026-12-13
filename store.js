@@ -386,6 +386,10 @@ export const patientByToken = token => (typeof token === 'string' && token.lengt
 const SLOT_ORDER = ['morning', 'afternoon', 'night'];
 
 export function familyView(p, now = Date.now()) {
+  if (!familyAllowed(p, false)) { // the patient asked: no family updates. Danger alerts only.
+    return { limited: true, patient: { name: p.name, doctor: p.doctor, lang: p.lang }, today: null, week: [], adherence: null, questions: [], plan: [],
+      alerts: db.alerts.filter(a => a.pid === p.id && a.flag !== 'missed' && a.at >= now - 7 * DAY_MS).map(a => ({ flag: a.flag, text: FLAG_EN[a.flag] ?? FLAG_EN.other, at: a.at })) };
+  }
   const today = dayKey(now), doses = db.doses.filter(d => d.pid === p.id);
   const slotOn = (day, slot) => doses.filter(d => d.slot === slot && dayKey(d.at) === day).at(-1); // the latest call that day decides
   const jobFor = slot => db.jobs.filter(j => j.pid === p.id && j.type === 'dose' && j.slot === slot && ['pending', 'due', 'calling'].includes(j.status) && dayKey(j.at) === today).sort((a, b) => a.at - b.at)[0];
@@ -451,10 +455,13 @@ export function setVars(p, vars) {
 
 // Text the family their private dashboard link (on "Save & send" when a family number is given).
 export async function sendFamilyLink(p, url) {
-  if (!p.family?.phone || !url) return { status: 'not sent', error: p.family?.phone ? 'no public address' : 'no number' };
-  const r = await message(p.id, 'family', p.family.phone, `CareRing: ${p.doctor} has started ${p.name}'s tablet calls. See each day's tablets here: ${url}`);
+  const to = (p.guardians?.length ? p.guardians : [p.family]).filter(g => g?.phone).slice(0, 3);
+  if (!to.length || !url) return { status: 'not sent', error: to.length ? 'no public address' : 'no number' };
+  const text = familyAllowed(p, false) ? `CareRing: ${p.doctor} has started ${p.name}'s tablet calls. See each day's tablets here: ${url}` : `CareRing: ${p.doctor} has started ${p.name}'s tablet calls. ${p.name} asked that only urgent alerts reach the family; they will show here: ${url}`;
+  const sent = [];
+  for (const g of to) sent.push(await message(p.id, 'family', g.phone, text));
   save();
-  return r;
+  return sent[0];
 }
 
 // The clinic turns calls back on (the patient agreed again, in person or on the phone).
