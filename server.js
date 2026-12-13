@@ -1,5 +1,6 @@
 // CareRing server: serves public/, the AI and voice endpoints, and Plivo / Twilio webhooks. No framework.
 // Run: npm start (reads .env). Every provider is optional; without keys the app runs on offline rules.
+import net from 'node:net';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -464,9 +465,23 @@ const server = http.createServer(async (req, res) => {
 // Plivo's bidirectional audio stream for a call we placed (phone.js attachStream). The per-call id is an
 // unguessable UUID that only Plivo received in the answer XML; anything else is refused before the upgrade.
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+function proxyUpgrade(req, socket, head, target) {
+  const t = new URL(target);
+  const up = net.connect(Number(t.port) || 80, t.hostname, () => {
+    up.setNoDelay(true); socket.setNoDelay(true);
+    up.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    if (head?.length) up.write(head);
+    up.pipe(socket); socket.pipe(up);
+  });
+  const end = () => { up.destroy(); socket.destroy(); };
+  up.on('error', end); socket.on('error', end);
+}
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
   const id = url.searchParams.get('id') ?? '';
+  // QUAIL_PROXY (testing only): /quail is passed on to a Quail service on this machine, so it can be reached
+  // through the app's own tunnel. The Quail service checks its own token.
+  if (url.pathname === '/quail' && process.env.QUAIL_PROXY) return proxyUpgrade(req, socket, head, process.env.QUAIL_PROXY);
   if (url.pathname !== '/plivo/stream' || !/^[0-9a-f-]{36}$/.test(id)) return socket.destroy();
   wss.handleUpgrade(req, socket, head, ws => { if (!attachStream(id, ws)) ws.close(1008, 'unknown call'); });
 });
