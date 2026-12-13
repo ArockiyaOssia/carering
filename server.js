@@ -4,14 +4,15 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
+import { parsePlan, answerDoubt, converse, llmName, translateForPatient, draftReport, cleanReport, REPORT_TYPES } from './llm.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { loadDenoise } from './denoise.js';
-import { tts, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath } from './voice.js';
-import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource } from './phone.js';
-import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls } from './store.js';
-import { SLOTS, medsFor } from './public/core.js';
+import { tts, speak, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath, voiceProviders, setVoiceChoice, voiceChoice } from './voice.js';
+import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource, setStreamMode } from './phone.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls, saveReport, callReport } from './store.js';
+import { SLOTS, medsFor, fixDosing, spokenNumbers } from './public/core.js';
+import { checkTerms, dictationTerms } from './public/medterms.js';
 
 setIntroSource(() => db.intro ?? null);
 loadDenoise(); // Quail model ready before the first call (downloads once on a fresh server)
@@ -19,6 +20,8 @@ await load(); // the saved state (Supabase, when set) must be in memory before t
 // A restart or deploy mid-call leaves its job "calling" for ever (the scheduler only picks up pending jobs):
 // treat it as failed, which still books tomorrow's dose call.
 for (const j of db.jobs.filter(j => j.status === 'calling')) callFailed(j, 'server restarted during the call');
+setVoiceChoice(db.settings.voice); // allowed providers only (TTS_PROVIDERS)
+setStreamMode(() => process.env.PHONE_STREAM !== 'off' && db.settings.callMode !== 'turns'); // Settings: live conversation or turn by turn
 // Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => flush().finally(() => process.exit(0)));
 
@@ -58,7 +61,7 @@ const readJson = async req => JSON.parse((await readBody(req)) || '{}');
 // It is PUBLIC_URL, Render's own address, or the Host that a tunnel agent on this same machine
 // (cloudflared, ngrok) forwards: the tunnel's edge routes by Host, so it can't be faked through the tunnel,
 // and requests from other machines (X-Forwarded-Host included) are ignored.
-const TUNNEL_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok\.app|ngrok\.io)$/i;
+const TUNNEL_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(trycloudflare\.com|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io)$/i;
 const allowedHost = h => TUNNEL_HOST.test(h) || String(process.env.ALLOWED_HOSTS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(h.toLowerCase());
 const fromThisMachine = req => /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress ?? '');
 let seenBase = null;
@@ -86,14 +89,14 @@ function checkPrescription(b) {
 }
 
 // Place a real call for a scheduled job or a "call now". Returns an error message or null.
-const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call" };
+const CALL_TITLE = { explain: 'Explain call', answer: "Doctor's answer call", report: 'Report call' };
 async function callNow(pid, type, slot, retry, jobId, answer = null) {
   const p = patient(pid);
   if (!p) return 'unknown patient';
   if (!phoneReady()) return 'Phone keys not set (Plivo or Twilio): use the browser simulation';
   const base = publicBase();
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
-  const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
+  const title = `${CALL_TITLE[answer?.report ? 'report' : type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
     await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats }));
     return null;
@@ -159,13 +162,13 @@ async function route(req, res, url) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(LOGIN_PAGE.replace('__ERR__', ''));
   }
-  if (req.method === 'POST' && PAID.has(pathname) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
+  if (req.method === 'POST' && (PAID.has(pathname) || pathname.startsWith('/api/reports')) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
-  const config = () => ({ voice: voiceReady(), voiceName: voiceName(), stt: sttReady(), sttName: sttName(), stream: phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off', llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  const config = () => ({ voice: voiceReady(), voiceName: voiceName(), voices: voiceProviders(), voiceFirst: voiceChoice(), stt: sttReady(), sttName: sttName(), stream: phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off', llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
-    return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls(), summary: summary() });
+    return send(res, 200, { config: config(), settings: db.settings, reports: (db.reports ?? []).slice(0, 50).map(r => ({ id: r.id, title: r.title, type: r.type, patient: r.patient.name, department: r.department, doctor: r.doctor, at: r.at, call: r.call ? true : undefined })), patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls(), summary: summary() });
   }
   if (req.method === 'POST' && pathname === '/api/prescriptions') {
     const result = await savePrescription(checkPrescription(await readJson(req)));
@@ -212,6 +215,8 @@ async function route(req, res, url) {
       db.settings[key] = v;
     }
     if ('doctorName' in b) db.settings.doctorName = String(b.doctorName ?? '').trim().slice(0, 40);
+    if (['sarvam', 'elevenlabs'].includes(b.voice)) { db.settings.voice = b.voice; setVoiceChoice(b.voice); }
+    if (['turns', 'live'].includes(b.callMode)) db.settings.callMode = b.callMode;
     save();
     return send(res, 200, db.settings);
   }
@@ -269,6 +274,57 @@ async function route(req, res, url) {
     }
     return send(res, 200, { said });
   }
+  // ----- medical reports: the doctor dictates, checks the draft, approves; the patient gets a link and a call -----
+  if (req.method === 'POST' && pathname === '/api/reports/draft') {
+    const b = await readJson(req);
+    const text = String(b.text ?? '').trim().slice(0, 12_000);
+    if (!text) return send(res, 400, { error: 'Nothing dictated yet' });
+    const type = b.type in REPORT_TYPES ? b.type : 'auto';
+    const { text: fixed, suggestions } = checkTerms(text); // spine levels written properly; close matches as hints
+    const sure = suggestions.filter(x => x.sure).map(x => ({ heard: x.heard, corrected: x.suggestion, why: 'spine level' }));
+    let report;
+    try { report = await draftReport({ text: fixed, type, suggestions: suggestions.filter(x => !x.sure) }); } catch (e) {
+      console.warn(`report draft: AI unavailable, offline layout (${e.message})`);
+      const [findings, impression = ''] = fixed.split(/\bimpression\s*[:\-]?\s*/i);
+      report = { ...cleanReport({ type, sections: [{ heading: 'Findings', body: findings.trim() }], impression: impression.trim() }, type), source: 'offline rules' };
+    }
+    report.corrections = [...sure, ...report.corrections];
+    return send(res, 200, { report, suggestions: suggestions.filter(x => !x.sure), dictation: text });
+  }
+  if (req.method === 'POST' && pathname === '/api/reports') {
+    const b = await readJson(req);
+    const r = cleanReport({ ...b, patient_name: b.patient?.name, age: Number(b.patient?.age), sex: b.patient?.sex, patient_summary: b.patientSummary }, b.type);
+    if (!r.sections.length && !r.results.length && !r.impression) return send(res, 400, { error: 'The report is empty' });
+    const phone = String(b.patient?.phone ?? '');
+    if (phone && !MOBILE.test(phone)) return send(res, 400, { error: "The patient's number must be a 10-digit mobile" });
+    const rec = { ...r, patient: { ...r.patient, phone }, doctor: String(b.doctor ?? '').trim().slice(0, 60) || 'The doctor', department: String(b.department ?? '').trim().slice(0, 40), dictation: String(b.dictation ?? '').slice(0, 12_000), source: String(b.source ?? '').slice(0, 60) };
+    return send(res, 200, await saveReport(rec, publicBase() || `http://${host}`));
+  }
+  const rep = pathname.match(/^\/api\/reports\/([\w-]{16})(\/call)?$/);
+  if (rep) {
+    const rec = db.reports.find(x => x.id === rep[1]);
+    if (!rec) return send(res, 404, { error: 'No such report' });
+    // Anyone with the link reads this: the report, not the patient's number or the raw dictation.
+    if (req.method === 'GET' && !rep[2]) return send(res, 200, { ...rec, patient: { name: rec.patient.name, age: rec.patient.age, sex: rec.patient.sex }, dictation: undefined, linked: Boolean(rec.pid) });
+    if (req.method !== 'POST' || !rep[2]) return send(res, 405, { error: 'method' });
+    // Phone the patient the plain-language summary: step 1 shows the doctor the translation, step 2 (approved) calls.
+    const p = rec.pid && patient(rec.pid), b = await readJson(req);
+    if (!p) return send(res, 400, { error: 'Calls go only to patients already in CareRing (same mobile number)' });
+    const summary = String(b.summary ?? rec.patientSummary).trim().slice(0, 600);
+    if (!summary) return send(res, 400, { error: 'Write the summary for the patient first' });
+    if (b.approved) {
+      const spoken = String(b.said?.text ?? '').trim().slice(0, 600);
+      rec.patientSummary = summary;
+      callReport(rec, spoken && ['ta', 'hi'].includes(b.said.lang) ? { text: spoken, en: String(b.said.en ?? '').slice(0, 600) || summary, lang: b.said.lang } : { text: summary, en: summary, lang: 'en' });
+      return send(res, 200, { ok: true });
+    }
+    try { return send(res, 200, { said: await translateForPatient({ patient: p, text: summary }) }); } catch (e) {
+      console.warn(`report summary translation unavailable, the call speaks English (${e.message})`);
+      return send(res, 200, { said: { text: summary, en: summary, lang: 'en', source: 'doctor (not translated)' } });
+    }
+  }
+  if (req.method === 'GET' && /^\/r\/[\w-]{16}$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'report.html')), TYPES['.html']);
+
   if (req.method === 'POST' && pathname === '/api/reset') {
     // On the shared hosted demo (Render sets RENDER), Reset clears only the patients this browser added.
     const { pids } = await readJson(req);
@@ -287,15 +343,22 @@ async function route(req, res, url) {
   }
 
   if (req.method === 'POST' && pathname === '/api/tts') {
-    const { text, lang } = await readJson(req);
-    if (!voiceReady() || typeof text !== 'string' || !text || text.length > 800 || !LANGS.includes(lang)) return send(res, 400, { error: 'bad tts request' });
-    try { return send(res, 200, { id: await tts(text, lang) }); } catch (e) { console.warn(e.message); return send(res, 502, { error: 'tts_failed' }); }
+    const { text, lang, provider } = await readJson(req); // provider: only for the compare button, no fallback then
+    if (!voiceReady() || typeof text !== 'string' || !text || text.length > 800 || !LANGS.includes(lang) || (provider && !voiceProviders()[provider])) return send(res, 400, { error: 'bad tts request' });
+    try { return send(res, 200, await speak(text, lang, provider)); } catch (e) { console.warn(e.message); return send(res, 502, { error: 'tts_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/stt') {
-    const lang = url.searchParams.get('lang');
-    if (!sttReady() || ![...LANGS, 'auto'].includes(lang)) return send(res, 400, { error: 'speech-to-text key not set' });
+    const lang = url.searchParams.get('lang'), only = url.searchParams.get('provider') || undefined;
+    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang) || (only && !voiceProviders()[only])) return send(res, 400, { error: 'speech-to-text key not set' });
     const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
-    try { return send(res, 200, await stt(audio, lang)); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
+    // Domain words to expect: a dictation's medical terms (ctx = rx or a report kind), or a call's tablet names (terms).
+    const ctx = url.searchParams.get('ctx'), terms = String(url.searchParams.get('terms') ?? '').split('|').map(t => t.trim()).filter(Boolean).slice(0, 50);
+    try {
+      const out = await stt(audio, lang, 'audio/wav', { only, keyterms: ctx ? dictationTerms(ctx) : terms });
+      if (!ctx) return send(res, 200, out);
+      const text = fixDosing(spokenNumbers(out.transcript)); // numbers and dose shorthand as a doctor writes them
+      return send(res, 200, { ...out, transcript: ctx === 'rx' ? text : checkTerms(text).text }); // reports: spine levels too (L4-L5)
+    } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/prewarm') {
     const { texts, lang } = await readJson(req);

@@ -15,7 +15,9 @@
     </div>
     <nav class="tabs" role="tablist" aria-label="Sections">
       <button role="tab" id="tab-prescribe" aria-selected="true" aria-controls="view-prescribe" data-view="prescribe">Prescribe</button>
+      <button role="tab" id="tab-reports" aria-selected="false" aria-controls="view-reports" data-view="reports">Reports</button>
       <button role="tab" id="tab-followups" aria-selected="false" aria-controls="view-followups" data-view="followups">Follow-ups <span id="badge" class="badge" hidden></span></button>
+      <button role="tab" id="tab-settings" aria-selected="false" aria-controls="view-settings" data-view="settings">Settings</button>
     </nav>
     <div id="providers" class="providers" aria-label="Services in use"></div>
   </header>
@@ -58,8 +60,8 @@
         <div class="card patient-card reveal" style="--i:0">
           <div class="field wide"><label for="pName">Patient</label><input id="pName" autocomplete="off"></div>
           <div class="field"><label for="pAge">Age</label><input id="pAge" type="number" min="0" max="120"></div>
-          <div class="field"><label for="pLang">Calls in</label><select id="pLang"><option value="">choose</option><option value="ta">Tamil</option><option value="hi">Hindi</option></select></div>
-          <div class="field"><label for="pGender">Address as</label><select id="pGender"><option value="F">Amma / ji</option><option value="M">Ayya / ji</option></select></div>
+          <div class="field"><label for="pLang">Calls in</label><select id="pLang"><option value="">choose</option><option value="ta">Tamil</option><option value="hi">Hindi</option><option value="en">English</option></select></div>
+          <div class="field"><label for="pGender">Address as</label><select id="pGender"><option value="F">Madam (மேடம் / जी)</option><option value="M">Sir (சார் / जी)</option></select></div>
           <div class="field"><label for="pPhone">Patient mobile</label><input id="pPhone" inputmode="numeric" maxlength="10" placeholder="10 digits"></div>
           <div class="field"><label for="fName">Family contact</label><input id="fName" placeholder="Name"></div>
           <div class="field"><label for="fPhone">Family mobile</label><input id="fPhone" inputmode="numeric" maxlength="10" placeholder="optional"></div>
@@ -70,8 +72,7 @@
 
       <div id="sendBar" class="send-bar" hidden>
         <div class="send-info">
-          <label for="pharmacy">Pharmacy / clinic counter (gets the tablet list by SMS)</label>
-          <input id="pharmacy" inputmode="numeric" maxlength="10" placeholder="10-digit mobile">
+          <b>The family contact gets the tablet list by SMS. The patient gets the explain call in a minute.</b>
           <p id="approveNote" class="note" role="status"></p>
         </div>
         <button id="sendBtn" class="primary big">Save &amp; send</button>
@@ -86,6 +87,86 @@
           <button id="toFollowups" class="primary">See follow-ups</button>
         </div>
       </div>
+    </section>
+
+    <!-- Reports: the doctor speaks any report; CareRing writes it up, the patient gets a link and a call -->
+    <section id="view-reports" class="view" role="tabpanel" aria-labelledby="tab-reports" hidden>
+      <div class="rep-top">
+        <div class="rep-intro">
+          <p class="eyebrow">Voice to report</p>
+          <h1>Speak the report</h1>
+          <p class="lead">Radiology, OPD note, discharge summary, lab, any report. Speak as you would to a nurse: CareRing writes it up, fixes medical words, and shows you every change before anything is shared.</p>
+        </div>
+        <div class="card rep-dictate">
+          <div class="kinds" role="radiogroup" aria-label="Report type" id="repKinds">
+            <button type="button" role="radio" aria-checked="true" data-kind="auto">Auto-detect</button>
+            <button type="button" role="radio" aria-checked="false" data-kind="radiology">Radiology</button>
+            <button type="button" role="radio" aria-checked="false" data-kind="opd">OPD note</button>
+            <button type="button" role="radio" aria-checked="false" data-kind="discharge">Discharge</button>
+            <button type="button" role="radio" aria-checked="false" data-kind="lab">Lab</button>
+            <button type="button" role="radio" aria-checked="false" data-kind="procedure">Procedure</button>
+          </div>
+          <div class="rep-mic-row">
+            <button id="repMic" class="mic-btn small" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span class="sr-only">Start dictating</span></button>
+            <p id="repMicHint" class="mic-hint">Tap the mic and speak. Or click the box and dictate with Wispr Flow.</p>
+          </div>
+          <textarea id="repText" rows="6" placeholder="MRI lumbar spine… at L4-L5 there is a diffuse disc bulge…" aria-label="Dictated report"></textarea>
+          <div class="row wrap">
+            <span class="sub small">Try a demo:</span>
+            <button type="button" class="chip" data-demo="radiology">MRI spine</button>
+            <button type="button" class="chip" data-demo="xray">X-ray leg</button>
+            <button type="button" class="chip" data-demo="opd">OPD note</button>
+            <button type="button" class="chip" data-demo="lab">Blood test</button>
+            <button type="button" class="chip" data-demo="discharge">Discharge</button>
+          </div>
+          <div class="row"><button id="repMake" class="primary">Write the report</button><span id="repNote" class="note" role="status"></span></div>
+        </div>
+      </div>
+
+      <div id="repDraft" class="rep-draft" hidden>
+        <div class="rep-doc card">
+          <div class="rep-doc-head">
+            <input id="rTitle" class="rep-title" aria-label="Report title">
+            <div class="rep-meta">
+              <div class="field"><label for="rType">Type</label><select id="rType"><option value="radiology">Radiology</option><option value="opd">OPD consultation</option><option value="discharge">Discharge summary</option><option value="lab">Lab / pathology</option><option value="procedure">Procedure note</option><option value="other">Other</option></select></div>
+              <div class="field"><label for="rDept">Department (shared with)</label><input id="rDept" list="depts" placeholder="Radiology"></div>
+            </div>
+          </div>
+          <div class="rep-patient">
+            <div class="field wide"><label for="rName">Patient</label><input id="rName"></div>
+            <div class="field"><label for="rAge">Age</label><input id="rAge" type="number" min="0" max="130"></div>
+            <div class="field"><label for="rSex">Sex</label><select id="rSex"><option value="">–</option><option value="F">Female</option><option value="M">Male</option></select></div>
+            <div class="field"><label for="rPhone">Patient mobile (gets the link)</label><input id="rPhone" inputmode="numeric" maxlength="10" placeholder="optional"></div>
+          </div>
+          <div id="rSections"></div>
+          <button type="button" id="rAddSec" class="link">+ Add a section</button>
+          <div id="rResults"></div>
+          <div class="field"><label for="rImpression">Impression / diagnosis</label><textarea id="rImpression" rows="2"></textarea></div>
+          <div class="field"><label for="rAdvice">Advice / follow-up</label><textarea id="rAdvice" rows="2"></textarea></div>
+        </div>
+        <aside class="rep-side">
+          <div class="card"><h2 class="section">Words CareRing changed</h2><ul id="rFixes" class="fixes"></ul><div id="rMaybe"></div></div>
+          <div class="card unsure-card" id="rUnsureCard" hidden><h2 class="section">Please check</h2><ul id="rUnsure" class="fixes"></ul></div>
+          <div class="card"><h2 class="section">For the patient, in simple words</h2><textarea id="rSummary" rows="4"></textarea><small>Shown on top of the report. For CareRing patients it can be phoned in Tamil or Hindi.</small></div>
+          <div class="card">
+            <div class="field"><label for="rDoctor">Approved by</label><input id="rDoctor"></div>
+            <button id="rApprove" class="primary big wide-btn">Approve &amp; share</button>
+            <p id="rNote" class="note" role="status"></p>
+          </div>
+        </aside>
+      </div>
+
+      <div id="repShared" class="card rep-shared" hidden>
+        <div class="sent-head"><span class="tick big" aria-hidden="true"></span><h2>Final report ready</h2></div>
+        <div class="row"><input id="rLink" readonly aria-label="Report link"><button id="rCopy" class="ghost">Copy link</button><a id="rOpen" class="primary btnlink" target="_blank" rel="noopener">Open the final report</a></div>
+        <ul id="rSent" class="list"></ul>
+        <div id="rCallBox" class="rep-call"></div>
+        <div class="row center"><button id="rNew" class="ghost">New report</button></div>
+      </div>
+
+      <h2 class="section">Recent reports</h2>
+      <ul id="repList" class="list rep-list"></ul>
+      <datalist id="depts"><option>Radiology</option><option>Orthopaedics</option><option>General Medicine</option><option>Cardiology</option><option>Pathology</option><option>General Surgery</option><option>Obstetrics &amp; Gynaecology</option><option>Paediatrics</option><option>Neurology</option><option>OPD</option></datalist>
     </section>
 
     <!-- 2. Follow-ups: what the calls found -->
@@ -126,6 +207,37 @@
           <h2 class="section">Messages sent</h2><ul id="messages" class="list"></ul>
           <button id="resetBtn" class="link small">Reset demo data</button>
         </aside>
+      </div>
+    </section>
+    <!-- Settings: who gets told, which voice, how calls run -->
+    <section id="view-settings" class="view" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="settings">
+        <div class="card">
+          <h2>The doctor</h2>
+          <div class="grid2">
+            <div class="field"><label for="sDoctor">Name on calls and reports</label><input id="sDoctor" placeholder="Dr. Meena"></div>
+            <div class="field"><label for="sDoctorPhone">Mobile for urgent alerts (SMS)</label><input id="sDoctorPhone" inputmode="numeric" maxlength="10" placeholder="10 digits"></div>
+          </div>
+          <p class="sub small">Doubts, missed tablets and danger signs go to two people: the patient's family contact and you. Urgent ones also reach this mobile.</p>
+        </div>
+        <div class="card">
+          <h2>Voice</h2>
+          <div class="choice" role="radiogroup" aria-label="Voice provider" id="sVoice">
+            <button type="button" role="radio" data-voice="sarvam"><b>Sarvam</b><span>Indian voices, best Tamil and Hindi. Recommended.</span><i class="status"></i></button>
+            <button type="button" role="radio" data-voice="elevenlabs"><b>ElevenLabs</b><span>Very natural voice. Free plan has limited minutes.</span><i class="status"></i></button>
+          </div>
+          <p class="sub small">The other one is always the backup: if the first fails, calls carry on with the second.</p>
+          <div class="row wrap"><button id="sCompare" class="ghost">Compare the two voices</button><span id="sCompareNote" class="note" role="status"></span></div>
+        </div>
+        <div class="card">
+          <h2>Calls</h2>
+          <div class="choice" role="radiogroup" aria-label="Call style" id="sCallMode">
+            <button type="button" role="radio" data-mode="turns"><b>Turn by turn</b><span>The patient answers after a short tone. Works on every line.</span></button>
+            <button type="button" role="radio" data-mode="live"><b>Live conversation</b><span>Natural back-and-forth: the patient can cut in with words; "mm", coughs and background noise never stop it. Plivo calls. Recommended.</span></button>
+          </div>
+          <ul id="sServices" class="list services"></ul>
+        </div>
+        <p id="sNote" class="note" role="status"></p>
       </div>
     </section>
   </main>

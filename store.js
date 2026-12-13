@@ -15,7 +15,7 @@ export const EXPLAIN_DELAY_MS = DEMO ? 60_000 : 60 * 60_000; // explain call aft
 export const RETRY_MS = DEMO ? 60_000 : 30 * 60_000; // "call back in 30 minutes": 1 min in the demo
 const SLOT_HOUR = { morning: 8, afternoon: 14, night: 21 };
 
-const empty = () => ({ settings: { pharmacyPhone: '', doctorPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [] });
+const empty = () => ({ settings: { doctorPhone: '' }, patients: [], calls: [], doses: [], tickets: [], alerts: [], messages: [], jobs: [], reports: [] });
 export let db = (() => {
   if (!existsSync(FILE)) return empty();
   try { return { ...empty(), ...JSON.parse(readFileSync(FILE, 'utf8')) }; } catch (e) {
@@ -137,6 +137,14 @@ export function answerTicket(ticket, answer) {
 
 const medLine = m => `${m.name} ${m.strength} - ${m.times.map(t => SLOT_TIME[t]).join(' & ')}${m.food !== 'any' ? `, ${m.food} food` : ''}, ${m.days} days`;
 
+// Who hears about the patient: the doctor (the Follow-ups board, plus a text for urgent things when the doctor's
+// mobile is set) and the family contact the doctor entered (a text). Nobody else gets the patient's details.
+const toFamily = (p, text) => message(p.id, 'family', p.family?.phone, text);
+async function toDoctor(p, text, urgent = false) {
+  if (urgent && db.settings.doctorPhone) await message(p.id, 'doctor', db.settings.doctorPhone, text);
+  else db.messages.unshift({ pid: p.id, kind: 'doctor', to: p.doctor, text, at: Date.now(), status: 'listed' });
+}
+
 async function message(pid, kind, to, text) {
   const e164 = !to ? '' : String(to).startsWith('+') ? String(to) : `+91${to}`; // family abroad keep their own country code
   const result = to ? await sendSms(e164, text) : { status: 'not sent', error: 'no number' };
@@ -145,7 +153,7 @@ async function message(pid, kind, to, text) {
   return result;
 }
 
-// "Save & send": store the plan, text the pharmacy, schedule the explain call and daily dose calls.
+// "Save & send": store the plan, tell the family contact, schedule the explain call and daily dose calls.
 export async function savePrescription(p) {
   const existing = patient(p.phone);
   // familyToken: the private link for the family dashboard. It survives a re-saved prescription, so a link
@@ -153,14 +161,34 @@ export async function savePrescription(p) {
   const record = { ...p, id: p.phone, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken(), ...(existing?.optedOut && { optedOut: existing.optedOut }) };
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
-  const pharmacy = db.settings.pharmacyPhone;
-  const sms = await message(record.id, 'pharmacy', pharmacy,
-    `CareRing Rx from ${record.doctor} for ${record.name}${record.age ? ` (${record.age})` : ''}, +91 ${record.phone}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWarning signs: ${record.plan.warnings.join(', ')}` : ''}`);
-  const at = record.explainCall === false ? null : Date.now() + EXPLAIN_DELAY_MS;
+  const sms = await toFamily(record,
+    `${record.doctor} prescribed for ${record.name}:\n${record.plan.medicines.map(medLine).join('\n')}${record.plan.warnings.length ? `\nWatch for: ${record.plan.warnings.join(', ')}` : ''}\nCareRing will call ${record.name} to explain and at each tablet time. You will hear from us if a tablet is missed, a doubt comes up or a danger sign is reported.`);
+  const at = record.explainCall === false ? null : Date.now() + EXPLAIN_DELAY_MS; // explainCall false: explained in the clinic
   if (at) schedule(record.id, 'explain', at);
-  const doses = activeSlots(record).map(slot => ({ slot, at: scheduleDose(record.id, slot) })).filter(d => d.at);
+  const doses = activeSlots(record).map(slot => ({ slot, at: scheduleDose(record.id, slot) })).filter(d => d.at); // only while a course runs
   save();
-  return { pid: record.id, replaced: Boolean(existing), sms: { to: pharmacy, ...sms }, explainAt: at, doses };
+  return { pid: record.id, replaced: Boolean(existing), sms: { to: record.family?.phone ?? '', ...sms }, explainAt: at, doses };
+}
+
+// A report the doctor approved. Its id is long and random because it is also the share link (/r/<id>):
+// whoever has the link can read the report, so the id must not be guessable.
+export async function saveReport(r, base) {
+  const p = patient(r.patient.phone);
+  const rec = { ...r, id: randomBytes(12).toString('base64url'), pid: p?.id ?? null, at: Date.now() };
+  db.reports = [rec, ...(db.reports ?? [])].slice(0, 200);
+  const link = `${base}/r/${rec.id}`, who = rec.patient.name || p?.name || 'you';
+  const sent = [];
+  if (rec.patient.phone) sent.push({ to: rec.patient.phone, ...await message(p?.id ?? null, 'report', rec.patient.phone, `${rec.title} for ${who} from ${rec.doctor} is ready: ${link}`) });
+  if (p?.family?.phone && p.family.phone !== rec.patient.phone) sent.push({ to: p.family.phone, ...await toFamily(p, `${rec.title} for ${p.name} from ${rec.doctor} is ready: ${link}`) });
+  save();
+  return { id: rec.id, link, pid: rec.pid, sms: sent };
+}
+
+// The doctor approved the spoken summary: a call reads it to the patient, then takes any doubts.
+export function callReport(rec, said) {
+  rec.call = { ...said, at: Date.now() };
+  schedule(rec.pid, 'answer', Date.now() + ANSWER_DELAY_MS, null, false, { report: rec.id, answer: { text: said.text, en: said.en, lang: said.lang, report: true } });
+  save();
 }
 
 const streak = pid => { let n = 0; const d = db.doses.filter(x => x.pid === pid); for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) n++; return n; };
@@ -185,18 +213,21 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
       // per-tablet records (and the simulator's old reports) only have the slot status: every tablet gets it.
       const due = medsFor(p, slot, at).map(m => m.name);
       const meds = Array.isArray(e.meds) && e.meds.length ? e.meds.filter(m => due.includes(m.name)) : due.map(name => ({ name, status: e.status === 'partial' ? 'unclear' : e.status === 'taken' ? 'taken' : e.status }));
-      db.doses.push({ pid, slot, status: e.status, at, meds, ...(e.said?.length && { said: e.said.slice(-4) }), callId });
+      db.doses.push({ pid, slot, status: e.status, at, meds, ...(e.said?.length && { said: e.said.slice(-4) }), ...(e.by === 'family' && { by: 'family' }), callId });
       missed ||= e.status === 'missed';
     }
     else if (e.kind === 'teach') p.teach = e.status;
     else if (e.kind === 'lang' && ['ta', 'hi', 'en'].includes(e.lang)) { p.lang = e.lang; p.langConfirmed = true; }
-    else if (e.kind === 'asha') db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: e.text, at, status: 'listed' });
-    else if (e.kind === 'retry') schedule(pid, type, at + RETRY_MS, slot, true);
+    else if (e.kind === 'family') { await toFamily(p, `CareRing (${p.doctor} clinic): ${e.text}`); await toDoctor(p, e.text); }
+    else if (e.kind === 'retry') { const j = jobId && db.jobs.find(x => x.id === jobId); schedule(pid, type, at + RETRY_MS, slot, true, j?.answer ? { ticket: j.ticket, answer: j.answer } : {}); } // an answer call keeps its answer
     else if (e.kind === 'alert') {
       db.alerts.unshift({ pid, flag: e.flag, text: e.text, at });
-      db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `Urgent: visit ${p.name} today (${FLAG_EN[e.flag]}).`, at, status: 'listed' });
-      await message(pid, 'family', p.family?.phone, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. Advised hospital or 108. Please check on them now.`);
-    } else if (e.kind === 'ticket') db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+      await toFamily(p, `CareRing alert: ${p.name} reported ${FLAG_EN[e.flag]} on the ${p.doctor} clinic call. We advised hospital or 108. Please check on them now.`);
+      await toDoctor(p, `Urgent: ${p.name} reported ${FLAG_EN[e.flag]} (said "${e.text}"). Advised hospital or 108; family told.`, true);
+    } else if (e.kind === 'ticket') {
+      db.tickets.unshift({ id: id(), pid, question: e.question, at, status: 'open' });
+      await toFamily(p, `CareRing: ${p.name} asked ${p.doctor} a question: "${e.question}". The doctor's answer will reach them by phone.`);
+    }
     else if (e.kind === 'optout') { // consent withdrawn: no more calls or texts until the clinic turns them back on
       p.optedOut = { at, how: 'said on a call', words: String(e.text ?? '').slice(0, 200) };
       for (const j of db.jobs) if (j.pid === pid && ['pending', 'due'].includes(j.status)) { j.status = 'done'; j.error = 'patient asked not to be called'; }
@@ -206,20 +237,29 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
   if (type === 'answer' && jobId) {
     const tid = db.jobs.find(j => j.id === jobId)?.ticket, t = tid && db.tickets.find(x => x.id === tid);
     if (t) t.status = /not answered/.test(outcome) ? 'answered' : 'told';
+    const job = db.jobs.find(j => j.id === jobId), r = job?.report && db.reports.find(x => x.id === job.report);
+    if (r?.call) r.call.outcome = outcome;
   }
   // A dose call that is not a retry comes back tomorrow at the same time.
-  if (type === 'dose' && !retry && jobId) scheduleDose(pid, slot, at + 60_000);
-  if (missed && streak(pid) === 2) {
-    db.messages.unshift({ pid, kind: 'asha', to: 'ASHA worker', text: `${p.name} missed 2 doses in a row. Please check the pill count on your visit.`, at, status: 'listed' });
-    await message(pid, 'family', p.family?.phone, `CareRing: ${p.name} has missed two tablet times in a row (latest: ${slot} dose). Please give them a call. - ${p.doctor} clinic`);
+  if (type === 'dose' && !retry && jobId) scheduleDose(pid, slot, at + 60_000); // tomorrow, while the course runs
+  // A missed tablet time: the family hears every time; two in a row is a red alert for the doctor too.
+  if (missed) {
+    const n = streak(pid);
+    await toFamily(p, n >= 2
+      ? `CareRing: ${p.name} has missed ${n} tablet times in a row (latest: ${SLOT_TIME[slot] ?? slot}). Please call them now. - ${p.doctor} clinic`
+      : `CareRing: ${p.name} has not taken the ${SLOT_TIME[slot] ?? slot} tablets yet, even after our second call. Please remind them. - ${p.doctor} clinic`);
+    if (n === 2) {
+      db.alerts.unshift({ pid, flag: 'missed', text: `missed ${n} tablet times in a row`, at });
+      await toDoctor(p, `${p.name} missed ${n} tablet times in a row; family told.`, true);
+    }
   }
   save();
 }
 
 // Outcomes reported by the browser simulator are untrusted: keep only well-formed effects.
 // An alert texts the family, so its flag and text are checked and capped too.
-const EFFECT_STATUS = { dose: ['taken', 'partial', 'missed', 'unclear'], teach: ['passed', 'partly', 'no answer'] };
-export const MED_STATUS = ['taken', 'helped', 'not_taken', 'missed', 'unclear'];
+const EFFECT_STATUS = { dose: ['taken', 'partial', 'missed', 'unclear', 'double'], teach: ['passed', 'partly', 'no answer'] };
+export const MED_STATUS = ['taken', 'helped', 'not_taken', 'missed', 'unclear', 'double', 'out']; // out: ran out of the tablet
 export function cleanEffects(list) {
   const str = (v, n) => String(v ?? '').trim().slice(0, n);
   return (Array.isArray(list) ? list : []).slice(0, 10).map(e => {
@@ -229,12 +269,13 @@ export function cleanEffects(list) {
         if (!EFFECT_STATUS.dose.includes(e.status)) return null;
         const meds = (Array.isArray(e.meds) ? e.meds : []).slice(0, 12).filter(m => MED_STATUS.includes(m?.status) && str(m?.name, 40)).map(m => ({ name: str(m.name, 40), status: m.status }));
         const said = (Array.isArray(e.said) ? e.said : []).slice(-4).map(t => str(t, 200)).filter(Boolean);
-        return { kind: 'dose', status: e.status, ...(meds.length && { meds }), ...(said.length && { said }) };
+        return { kind: 'dose', status: e.status, ...(meds.length && { meds }), ...(said.length && { said }), ...(e.by === 'family' && { by: 'family' }) };
       }
       case 'lang': return ['ta', 'hi', 'en'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
       case 'optout': return { kind: 'optout', text: str(e.text, 200) };
       case 'asha': return str(e.text, 200) ? { kind: 'asha', text: str(e.text, 200) } : null;
+      case 'family': return str(e.text, 200) ? { kind: 'family', text: str(e.text, 200) } : null;
       case 'ticket': return str(e.question, 300) ? { kind: 'ticket', question: str(e.question, 300) } : null;
       case 'alert': return { kind: 'alert', flag: e.flag in FLAG_EN ? e.flag : 'other', text: str(e.text, 200) };
       default: return null;
@@ -321,6 +362,7 @@ export function familyView(p, now = Date.now()) {
       slot, time: SLOT_TIME[slot], state, at: d?.at ?? null, nextCallAt: d ? null : job?.at ?? null,
       meds: meds.map(m => ({ name: m.name, strength: m.strength, colour: m.colour || null, shape: m.shape || null, food: m.food, status: d?.meds?.find(x => x.name === m.name)?.status ?? (d ? d.status : null) })),
       said: d?.said ?? [],
+      by: d?.by ?? (d ? 'patient' : null), // 'family': a son or daughter confirmed it on the call
     };
   });
   const week = Array.from({ length: 7 }, (_, i) => {
