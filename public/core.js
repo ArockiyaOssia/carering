@@ -293,8 +293,8 @@ const SIGNALS = {
   // Cannot find a tablet ("மஞ்சள் கிடைக்கல"): describe it by look; still not found, it may be a substitute: the doctor hears.
   notFound: ['கிடைக்கல', 'கிடைக்கலை', 'காணோம்', 'காணல', 'இல்லையே', "can't find", 'cannot find', "couldn't find", 'not there', 'not finding', 'मिल नहीं', 'नहीं मिल', 'नहीं मिली', 'kidaikala', 'kaanom'],
   // "Which tablet do I take now?": answered from the prescription by rule, never by the model (it once left a tablet out).
-  which: ['என்ன மாத்திரை போடணும்', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
-    'which tablet', 'what tablet', 'which one', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
+  which: ['என்ன மாத்திரை போடணும்', 'என்ன மாத்', 'என்ன பண்ணனும்', 'என்ன பண்ணணும்', 'என்ன போடணும்', 'அதை மட்டும் சொல்லு', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
+    'which tablet', 'what tablet', 'which one', 'what should i take', 'what do i take', 'tell me which', 'क्या लेना है', 'कौन सी लूं', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
   // "Can you hear me?": say yes first.
   hear: ['கேக்குதா', 'கேட்குதா', 'கேக்கறீங்களா', 'can you hear', 'are you there', 'hello hello', 'सुनाई दे रहा', 'सुन रहे', 'sunai de raha', 'kekkutha'],
   // "I'm going to take it now": wait on the line.
@@ -532,6 +532,10 @@ const TPL = {
   scheduleAll: c => [(c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${TA_SPOKEN[t]}: ${m.map(x => `${lookText('ta', x)} ${x.name}`).join(', ')}`).join('. ') + '.',
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${HI_SLOT[t]}: ${m.map(x => `${lookText('hi', x)} ${x.name}`).join(', ')}`).join('। ') + '।',
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${t[0].toUpperCase() + t.slice(1)}: ${m.map(x => `the ${lookText('en', x)}, ${x.name}`).join('; ')}`).join('. ') + '.'],
+  // Waiting on the line, said once in full, then short and varied (it was said six times on a real call).
+  helpWaitShort: c => [[`சரி ${honour(c.p)}, நான் வெயிட் பண்றேன்.`, `போட்டதும் சொல்லுங்க ${honour(c.p)}.`][(c.n ?? 0) % 2], [`ठीक है ${honour(c.p)}, मैं रुकी हूँ।`, `ले लें तो बताइए ${honour(c.p)}।`][(c.n ?? 0) % 2], ["Take your time, I'm here.", 'Tell me once you have taken it.'][(c.n ?? 0) % 2]],
+  // "Is this call for morning or night?"
+  thisCall: c => [`இது ${TA_SLOT[c.slot]} மாத்திரைக்கான call ${honour(c.p)}. இப்போ ${looks('ta', c.meds)}.`, `यह ${HI_SLOT[c.slot]} की दवाई की call है ${honour(c.p)}। अभी ${looks('hi', c.meds)}।`, `This call is for your ${c.slot} tablets: the ${looks('en', c.meds)}.`],
   helpNow: c => [`பரவாயில்ல ${honour(c.p)}. இப்போ போட்டுக்கலாமா? நான் லைன்லயே இருக்கேன்.`, 'कोई बात नहीं जी। अभी ले लेंगे? मैं लाइन पर ही हूँ।', "No problem. Can you take them now? I'll stay on the line."],
   helpWait: c => [`சரி ${honour(c.p)}, இப்போ போட்டுட்டு சொல்லுங்க. நான் லைன்ல இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
   helpDone: c => [`சூப்பர் ${honour(c.p)}, இப்போ எல்லா மாத்திரையும் போட்டாச்சு. தேங்க்ஸ்.`, 'बढ़िया जी, अब सब दवाई ले ली। थैंक यू।', 'Great, now all the tablets are taken. Thank you.'],
