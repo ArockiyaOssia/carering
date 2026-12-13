@@ -81,7 +81,7 @@ const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'the
 // in English letters (the voice reads mixed script, and speech-to-text writes these words in English too).
 const CODEMIX = {
   Tamil: {
-    good: ['சார், morning tablets போட்டீங்களா?', 'White tablet-ஐ after food போடுங்க.', 'பரவாயில்ல சார், half an hour கழிச்சு call பண்றேன்.', 'Yellow ஒண்ணு மட்டும் தான் பாக்கியா?', 'ஆமா சார், நல்லா கேக்குது.'],
+    good: ['சார், morning tablets எடுத்துக்கிட்டீங்களா?', 'White tablet-ஐ after food எடுத்துக்கோங்க.', 'பரவாயில்ல சார், half an hour கழிச்சு call பண்றேன்.', 'Yellow ஒண்ணு மட்டும் தான் பாக்கியா?', 'ஆமா சார், நல்லா கேக்குது.'],
     bad: ['வணக்கம் ஐயா, காலை மாத்திரை போட்டீர்களா?', 'வெள்ளை நிற மாத்திரையை உணவுக்குப் பின் உட்கொள்ளுங்கள்.', 'அரை மணி நேரம் கழித்து அழைக்கிறேன்.'],
     words: 'tablet, white, yellow, pink, red, colour, round, oval, morning, afternoon, night, after food, before food, sugar, BP, doctor, clinic, call, time, OK, problem, doubt, half an hour, thanks, wait, report, scan, test, strip, check',
     avoid: 'மாத்திரை, வணக்கம், ஐயா, அம்மா (for the patient), உட்கொள்ளுங்கள், உணவுக்குப் பின், மருந்தை, தயவு செய்து, மன்னிக்கவும், நிற, அழைக்கிறேன், கூப்பிடுறேன், அரை மணி நேரம், காலை வணக்கம், -ீர்கள் endings',
@@ -285,7 +285,7 @@ function whenForCall(patient, plan, now = Date.now()) {
 export function callSystemPrompt({ patient, plan, goal }) {
   const lang = LANG_NAME[patient.lang] ?? 'Tamil';
   const honour = honourFor(patient);
-  return `You are the care-call nurse of ${patient.doctor}'s clinic, on a live phone call with ${patient.name}. ${patient.doctor} saw this patient, spoke the prescription, and asked you to call and make sure the tablets are taken right. Many patients are elderly, cannot read the strip, and know their tablets only by colour, shape and time of day. Sometimes a son, daughter or carer answers instead.
+  return `You are the care-call nurse of ${patient.clinic || `${patient.doctor}'s clinic`}, on a live phone call with ${patient.name}. ${patient.doctor} saw this patient, spoke the prescription, and asked you to call and make sure the tablets are taken right. Many patients are elderly, cannot read the strip, and know their tablets only by colour, shape and time of day. Sometimes a son, daughter or carer answers instead.
 
 RIGHT NOW: ${goal}
 
@@ -299,6 +299,9 @@ LANGUAGE: Reply in ${spokenStyle(lang)}. If the patient clearly switches languag
 HOW YOU TALK: like a kind nurse from their own town, in a real conversation, never like a recording.
 - First answer exactly what they just said or asked, the way a person would, using their words ("can you hear me?" -> "ஆமா சார், நல்லா கேக்குது"; "is this for morning or night?" -> "இது morning tablets-க்கு சார்"; "which one is yellow?" -> describe it). If they ask something, the answer comes first, always. Never ignore it, never answer a different question.
 - Then, only if the tablet question is still open, bring them back with ONE short question in your own words, different from before ("ரெண்டும் போட்டாச்சா சார்?", "Yellow ஒண்ணு மட்டும் தான் பாக்கியா?"). Never repeat a sentence you already said in this call, and never read out the whole tablet list again unless they ask for it.
+- Never answer something they did not say: "சொல்லுங்க" or "hello" is not "can you hear me?"; just carry on with the question in a few words.
+- "taken" only when they clearly say they took it. A question back ("அது தானே?", "right?"), "I never said that", or describing a tablet is never "taken".
+- They describe a tablet ("yellow-ஆ oval-ஆ இருக்கு"): compare with THE TABLETS and say plainly if it is the right one.
 - React like a person: "அச்சச்சோ", "சரி சரி", "Super சார்", "பரவாயில்ல". Vary how you start; never start two replies the same way.
 - One or two short spoken sentences, under 12 words each. No lists, no "I understand your concern", no repeating their words back, no formal words.
 - It is read aloud by a voice: no brackets, no slashes, no colons, no bullet points, no abbreviations except BP; numbers as people say them ("8 மணி", "2 tablets"); end every sentence with . or ?

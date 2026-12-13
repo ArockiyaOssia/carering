@@ -204,12 +204,12 @@ const ROUTES = [
   ['GET', /^\/calls\/([\w-]+)$/, async m => { const c = await call(`/api/calls/${m[1]}`); return mapCall(c, c.patientName || nameOf(await state(), c.pid), true); }],
   ['GET', /^\/settings$/, async () => {
     const s = await state(true), st = s.settings;
-    return { doctor: { name: st.doctorName || 'Dr. Meena' }, doctorPhone: st.doctorPhone ?? '', pharmacies: [], summary: { on: Boolean(st.doctorPhone), time: '07:30' },
+    return { doctor: { name: st.doctorName || 'Dr. Meena', clinic: st.clinicName || '' }, doctorPhone: st.doctorPhone ?? '', pharmacies: [], summary: { on: Boolean(st.doctorPhone), time: '07:30' },
       intro: st.introAt ? { at: iso(st.introAt) } : null, defaults: { callTimes: { ...SLOT_TIME } }, replyWithinHours: st.replyWithinHours ?? 8, covering: st.covering ?? null,
       voice: { choice: s.config.voiceFirst ?? null, available: s.config.voices ?? {} }, noise: { on: Boolean(s.config.noiseFilter), ...(s.config.noise ?? {}) } };
   }],
   ['PUT', /^\/settings$/, async (m, b) => {
-    await call('/api/settings', { method: 'POST', body: { ...(b.doctor && { doctorName: b.doctor.name }), ...('doctorPhone' in b && { doctorPhone: b.doctorPhone }),
+    await call('/api/settings', { method: 'POST', body: { ...(b.doctor && { doctorName: b.doctor.name, ...('clinic' in b.doctor && { clinicName: b.doctor.clinic }) }), ...('doctorPhone' in b && { doctorPhone: b.doctorPhone }),
       ...('replyWithinHours' in b && { replyWithinHours: b.replyWithinHours }), ...('covering' in b && { covering: b.covering }), ...(b.voice && { voice: b.voice }), ...(b.noise && { noise: b.noise }) } });
     dirty(); return { ok: true };
   }],

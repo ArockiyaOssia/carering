@@ -6,7 +6,7 @@
 // step(session, input) -> { say: [{text, en, lang} | {system}], listen, end, effects, llm }
 //   input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'} | {type:'llm', intent, reply, ...}
 //   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
-import { classify, line, infoRequest, medMentions, timesSaid, langChoice, langAsked, langOfReply, medsFor, FLAG_EN, isBackchannel, YES_WORDS, signals } from './core.js';
+import { classify, isQuestionBack, line, infoRequest, medMentions, timesSaid, langChoice, langAsked, langOfReply, medsFor, FLAG_EN, isBackchannel, YES_WORDS, signals } from './core.js';
 
 // answer: for type 'answer', the doctor's reply to a patient's doubt, already in the patient's language { text, en, lang }.
 // intro: version of the doctor's recorded voice intro, played at the start of the explain call (null: none).
@@ -15,7 +15,7 @@ export function startCall({ type, p, slot = null, retry = false, answer = null, 
   return { type, p: { ...p }, home: p.lang, slot, retry, answer, intro, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, repeats: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
 }
 
-const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
+const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, retry: s.retry, ...ctx });
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
@@ -49,6 +49,8 @@ export function step(s, input) {
   const finish = outcome => { s.phase = 'done'; out.end = outcome; return out; };
   const effect = e => out.effects.push(e);
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
+  if (speech?.intent === 'taken' && isQuestionBack(input.text)) speech.intent = 'unknown'; // a question, not a yes: the model answers it
+  if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered'; // the model called a question "taken" on a real call
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
   // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
@@ -148,6 +150,27 @@ export function step(s, input) {
   // Questions about the tablets themselves are answered from the prescription, never the model (it dropped tablets twice
   // on real calls: "only the white one", "only the pink one at night").
   const isQuestion = t => /\?|எது|என்ன|எந்த|எப்போ|எப்ப|which|what|when|कौन|क्या|कब/i.test(t);
+  // A tablet's look ("yellow-ஆ oval-ஆ இருக்கு", "round white one, right?"): yes if it matches the prescription,
+  // "don't take it, I'll ask the doctor" if the shape is different. Never a call-back or "take it now?" for this.
+  const SHAPE_SAY = { round: /round|உருண்டை|ரவுண்ட்|गोल/i, oval: /oval|ஓவல்|முட்டை|ओवल|अंडाकार/i, long: /long|நீள|लंबी/i, capsule: /capsule|கேப்ஸ்யூல்|कैप्सूल/i };
+  const lookCheck = text => {
+    const c = classify(text);
+    if ((c.intent === 'taken' && !isQuestionBack(text)) || c.intent === 'red_flag') return null;
+    if (/தலை|வலி|சுத்து|மயக்க|வாந்தி|மூச்சு|வீங்க|pain|dizz|giddy|vomit|faint|breath|swell|चक्कर|दर्द|उल्टी|सांस|सूजन/i.test(text)) return null; // a symptom: the danger-sign path, never "that's the right tablet"
+    const shape = Object.keys(SHAPE_SAY).find(k => SHAPE_SAY[k].test(text));
+    const looksWord = shape || /different|வேற மாதிரி|வேற colour|looks different|अलग/i.test(text);
+    const named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))];
+    if (!looksWord || named.length !== 1) return null;
+    const med = named[0], due = s.meds.includes(med);
+    // "round-ஆ இல்லாம" / "not round": the shape they deny. The look is wrong only if it contradicts the plan.
+    const denied = shape && new RegExp(`(${SHAPE_SAY[shape].source})[^ ]*\\s*(-ஆ)?\\s*(இல்லாம|இல்ல|இல்லை|not|नहीं)|(not|नहीं)\\s*(${SHAPE_SAY[shape].source})`, 'i').test(text);
+    const wrong = Boolean(shape && med.shape && (denied ? med.shape === shape : med.shape !== shape));
+    if (wrong) { add('looksWrong', { med }); effect({ kind: 'ticket', question: `${s.p.name} says ${med.name} looks different: "${text}" (plan: ${[med.colour, med.shape].filter(Boolean).join(' ')})` }); }
+    else add('looksRight', { med });
+    if (s.phase === 'closing') { add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
+    if (s.phase === 'help') return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
+    return due ? reask() : listen(s.phase, 'dose');
+  };
   const tabletQuestion = text => {
     const times = timesSaid(text), named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))];
     const back = () => (s.phase === 'closing' ? (add('anyMore'), listen('closing', 'yesno', { timeout: 7, label: 'anything else' })) : reask());
@@ -286,7 +309,7 @@ export function step(s, input) {
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done
     if (speech.intent === 'red_flag') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; return onFlag(speech); }
-    if (s.type === 'dose') { const q = tabletQuestion(input.text); if (q) return q; }
+    if (s.type === 'dose') { const q = lookCheck(input.text) ?? tabletQuestion(input.text); if (q) return q; }
     if (s.type === 'dose' && signals(input.text).which) return whichNow(); // "which tablet?" at "anything else?": help again
     if (signals(input.text).hear) { add('canHear'); add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
     if (speech.intent === 'stop_calls') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
@@ -322,7 +345,7 @@ export function step(s, input) {
       return listen('qa', 'qa', { label: 'question' });
     }
     if (s.type === 'doubt') { add('doubtOpen'); return listen('qa', 'doubt', { label: 'question', timeout: 15 }); }
-    add('doseAsk'); s.asked = 1;
+    add('doseHello', { retry: s.retry }); add('doseQuestion', { retry: s.retry }); s.asked = 1; // hello and why first, never straight into the question
     return listen('dose', 'dose');
   }
 
@@ -392,7 +415,7 @@ export function step(s, input) {
     if (sig.timeNow) { add('timeNow'); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask(); } // "what time is it?"
     if (sig.hear && speech.intent !== 'taken' && speech.intent !== 'not_taken') { add('canHear'); return reask(); } // "can you hear me?": yes, then the question
     if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; return waitOn(); }
-    { const q = !sig.double && !sig.ranOut ? tabletQuestion(input.text) : null; if (q) return q; }
+    { const q = !sig.double && !sig.ranOut ? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
     if (sig.which && !sig.double && !sig.ranOut) return whichNow();
     if (sig.double) return doubleDose(input.text);
     if (sig.ranOut) return ranOut(input.text);
@@ -453,7 +476,7 @@ export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : s.type === 'answer' ? ['greet', s.answer?.report ? 'reportSays' : 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
-    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose', 'nowTablets', 'doseAskAgain', 'canHear', 'scheduleAll', 'nowTabletsShort', 'isItThis', 'helpWaitShort', 'thisCall', 'timeNow', 'nextCall'];
+    : ['doseHello', 'doseQuestion', 'doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose', 'nowTablets', 'doseAskAgain', 'canHear', 'scheduleAll', 'nowTabletsShort', 'isItThis', 'helpWaitShort', 'thisCall', 'timeNow', 'nextCall'];
   const lines = keys.map(k => lineFor(s, k));
   if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });
   if (s.type === 'explain') {

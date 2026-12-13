@@ -1,5 +1,6 @@
 // CareRing server: serves public/, the AI and voice endpoints, and Plivo / Twilio webhooks. No framework.
 // Run: npm start (reads .env). Every provider is optional; without keys the app runs on offline rules.
+import net from 'node:net';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -130,7 +131,8 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[answer?.report ? 'report' : type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats, durationS: x.durationS, identity: x.identity, lang: x.s?.p?.lang }));
+    const who = { ...p, doctor: db.settings.doctorName || p.doctor, clinic: db.settings.clinicName || '' }; // the names in Settings now, not at the time of the prescription
+    await placeCall(base, { p: who, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: x.stream ? 'phone (streamed)' : 'phone', jobId, stats: x.stats, durationS: x.durationS, identity: x.identity, lang: x.s?.p?.lang }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
@@ -276,6 +278,7 @@ async function route(req, res, url) {
       db.settings[key] = v;
     }
     if ('doctorName' in b) db.settings.doctorName = String(b.doctorName ?? '').trim().slice(0, 40);
+    if ('clinicName' in b) db.settings.clinicName = String(b.clinicName ?? '').trim().slice(0, 60);
     if (['cartesia', 'sarvam', 'elevenlabs'].includes(b.voice)) { db.settings.voice = b.voice; setVoiceChoice(b.voice); }
     if (b.noise && typeof b.noise === 'object') db.settings.noise = setNoiseTuning({ ...noiseTuning(), ...b.noise }); // next call uses it
     if (['turns', 'live'].includes(b.callMode)) db.settings.callMode = b.callMode;
@@ -469,9 +472,23 @@ const server = http.createServer(async (req, res) => {
 // Plivo's bidirectional audio stream for a call we placed (phone.js attachStream). The per-call id is an
 // unguessable UUID that only Plivo received in the answer XML; anything else is refused before the upgrade.
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+function proxyUpgrade(req, socket, head, target) {
+  const t = new URL(target);
+  const up = net.connect(Number(t.port) || 80, t.hostname, () => {
+    up.setNoDelay(true); socket.setNoDelay(true);
+    up.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    if (head?.length) up.write(head);
+    up.pipe(socket); socket.pipe(up);
+  });
+  const end = () => { up.destroy(); socket.destroy(); };
+  up.on('error', end); socket.on('error', end);
+}
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, 'http://localhost');
   const id = url.searchParams.get('id') ?? '';
+  // QUAIL_PROXY (testing only): /quail is passed on to a Quail service on this machine, so it can be reached
+  // through the app's own tunnel. The Quail service checks its own token.
+  if (url.pathname === '/quail' && process.env.QUAIL_PROXY) return proxyUpgrade(req, socket, head, process.env.QUAIL_PROXY);
   if (url.pathname !== '/plivo/stream' || !/^[0-9a-f-]{36}$/.test(id)) return socket.destroy();
   wss.handleUpgrade(req, socket, head, ws => { if (!attachStream(id, ws)) ws.close(1008, 'unknown call'); });
 });

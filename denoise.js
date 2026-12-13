@@ -12,6 +12,7 @@
 // was exact with and without Quail; with the caller silent, raw audio turned the crowd into words, Quail cut
 // them down, the gate removes the rest. On (when AIC_SDK_LICENSE is set) unless NOISE_FILTER=off.
 import path from 'node:path';
+import WebSocket from 'ws';
 import { fileURLToPath } from 'node:url';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'models');
@@ -40,10 +41,14 @@ export function setNoiseTuning(t = {}) {
 }
 
 let sdk = null, model = null, loading = null;
-export const denoiseWanted = () => Boolean(process.env.AIC_SDK_LICENSE) && process.env.NOISE_FILTER !== 'off';
+export const denoiseWanted = () => Boolean(process.env.AIC_SDK_LICENSE || process.env.NOISE_URL) && process.env.NOISE_FILTER !== 'off';
+// NOISE_URL (wss://host/quail?token=...): Quail runs on another machine (the carering-quail service), for a small
+// host like Render free. The model is then not loaded here.
+const remoteUrl = () => process.env.NOISE_URL || '';
 // Load the SDK and the model once (the first run downloads the model, so the server does it at start).
 export function loadDenoise() {
   if (!denoiseWanted()) return Promise.resolve(false);
+  if (remoteUrl()) { console.log(`noise filter: remote Quail at ${new URL(remoteUrl()).host}`); return Promise.resolve(true); }
   loading ??= (async () => {
     try {
       sdk = await import('@ai-coustics/aic-sdk');
@@ -61,21 +66,24 @@ const dbOf = f => { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[
 export function makeCleaner() {
   if (!denoiseWanted()) return null; // off: the call hears the raw line, as before
   const { strength, gateDb: GATE_DB, startDb: START_DB, gate } = tuning;
+  const remote = remoteUrl() ? remoteQuail(remoteUrl(), strength) : null;
   let proc = null;
-  if (model) {
+  if (model && !remote) {
     try {
       proc = new sdk.Processor(model, process.env.AIC_SDK_LICENSE); proc.initialize(16000, 320);
       proc.getContext().setParameter(sdk.ProcessorParameter.EnhancementLevel, strength);
     } catch (e) { console.warn(`noise filter: ${e.message}`); proc = null; }
   }
-  const delayMs = proc ? Math.round(proc.getContext().getAudioDelay() / 16) : 0;
+  const delayMs = proc ? Math.round(proc.getContext().getAudioDelay() / 16) : remote ? remote.lagMs : 0;
   let caller = null, open = 0, pre = [];
   return {
-    on: Boolean(proc), delayMs, tuning: { strength, gateDb: GATE_DB, startDb: START_DB, gate },
+    on: Boolean(proc || remote), delayMs, tuning: { strength, gateDb: GATE_DB, startDb: START_DB, gate, ...(remote && { remote: true }) },
+    get remoteStats() { return remote?.stats ?? null; },
     get callerDb() { return caller; },
     // The caller's own speech (a turn the call accepted): their level is learned from it.
     learn(levelDb) { if (Number.isFinite(levelDb)) caller = caller == null ? levelDb : 0.8 * caller + 0.2 * levelDb; },
-    clean(buf) {
+    clean(raw) {
+      const buf = remote ? remote.swap(raw) : raw; // remote: the cleaned frame from NOISE_REMOTE_LAG_MS ago (raw if late)
       const f = new Float32Array(buf.length / 2);
       for (let i = 0; i < f.length; i++) f[i] = buf.readInt16LE(i * 2) / 32768;
       if (proc) proc.process(f);
@@ -88,6 +96,43 @@ export function makeCleaner() {
       pre = [];
       return { audio: lead, level, passed: true };
     },
-    close() { try { proc?.dispose?.(); } catch {} },
+    close() { try { proc?.dispose?.(); } catch {} remote?.close(); },
+  };
+}
+
+// The remote Quail: each 20 ms frame goes out at once; what comes back is used NOISE_REMOTE_LAG_MS later (a fixed
+// delay keeps the audio continuous for speech-to-text). A frame not back in time, or the service down: the raw
+// frame is used, so a slow network never silences the patient.
+function remoteQuail(url, strength) {
+  const lagFrames = Math.max(2, Math.round((Number(process.env.NOISE_REMOTE_LAG_MS) || 120) / 20));
+  const u = new URL(url); u.searchParams.set('strength', String(strength));
+  const ws = new WebSocket(u, { perMessageDeflate: false, handshakeTimeout: 3000 });
+  const raw = new Map(), cleaned = new Map(), inflight = [], sentAt = new Map();
+  const stats = { sent: 0, back: 0, late: 0, down: 0, rttMs: [] };
+  let n = 0, open = false;
+  ws.on('open', () => { open = true; });
+  ws.on('message', data => {
+    const i = inflight.shift(); if (i == null) return;
+    stats.back++;
+    if (i >= n - lagFrames) cleaned.set(i, Buffer.from(data)); // already played out raw: drop it, never keep it
+    if (stats.back % 50 === 0) stats.rttMs.push(Math.round(performance.now() - sentAt.get(i))); // a sample a second
+    sentAt.delete(i);
+  });
+  ws.on('error', () => {});
+  ws.on('close', () => { open = false; inflight.length = 0; });
+  return {
+    lagMs: lagFrames * 20, stats,
+    swap(frame) {
+      const i = n++;
+      raw.set(i, frame);
+      if (open && ws.bufferedAmount < 64_000) { sentAt.set(i, performance.now()); ws.send(frame); inflight.push(i); stats.sent++; } else stats.down++;
+      const j = i - lagFrames;
+      if (j < 0) return Buffer.alloc(frame.length);
+      const out = cleaned.get(j) ?? raw.get(j);
+      if (!cleaned.has(j) && open) stats.late++;
+      raw.delete(j); cleaned.delete(j); sentAt.delete(j);
+      return out;
+    },
+    close() { try { ws.close(); } catch {} },
   };
 }

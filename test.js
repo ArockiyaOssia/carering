@@ -128,7 +128,7 @@ assert.equal(out.listen.sttLang, 'auto'); // an English call listens for any lan
 out = step(call, sp('Tamil la pesunga'));
 assert.ok(call.p.lang === 'ta' && out.say[0].text.includes('தமிழ்') && out.say[1].text.includes('எப்போ சாப்பிடுவீங்க') && call.phase === 'med' && call.i === 0);
 call = startCall({ type: 'dose', p: { ...saroja, lang: 'en' }, slot: 'morning' });
-assert.ok(step(call, { type: 'start' }).say[0].text.startsWith("It's your morning tablet time"));
+{ const o = step(call, { type: 'start' }); assert.ok(/^Hello Saroja, this is .*clinic\. I'm calling about your morning tablets\.$/.test(o.say[0].text) && /^Have you taken the /.test(o.say[1].text), o.say.map(l => l.text).join(' / ')); } // hello and why first
 out = settle(call, step(call, sp('எடுத்துட்டேன்'))); // "anything else?" passes with a silence, then the goodbye
 assert.ok(call.p.lang === 'ta' && out.end === 'taken' && out.say.at(-1).lang === 'ta');
 const { langChoice } = await import('./public/core.js');
@@ -288,7 +288,7 @@ assert.ok(!store.summaryDue());
   c = begin(); o = step(c, sp('மார்க்கெட்ல இருக்கேன், வீட்டுக்கு போய் போடறேன்'));
   assert.ok(c.phase === 'closing' && !o.say.some(l => /போட்டுக்கலாமா/.test(l.text)));
   c = begin(); o = step(c, sp('என்ன? கேக்கல'));
-  assert.ok(!o.llm && c.phase === 'dose' && /போட்டீங்களா/.test(o.say.at(-1).text));
+  assert.ok(!o.llm && c.phase === 'dose' && /எடுத்துக்கிட்டீங்களா|போட்டீங்களா/.test(o.say.at(-1).text));
   // Can't find a tablet: described by look first; still not found: the doctor hears (a possible substitute).
   c = begin(); o = step(c, sp('வெள்ளை போட்டேன், மஞ்சள் கலர் மாத்திரை கிடைக்கல'));
   assert.ok(c.phase === 'help' && o.say.some(l => /yellow/.test(l.text) && /Telma/.test(l.text)));
@@ -333,7 +333,7 @@ assert.ok(!store.summaryDue());
   assert.match(q.say[0].text, /^இது morning tablets-க்கான call.*white.*yellow/);
   const waits = [];
   for (const x of ['ம்', 'அதை மட்டும் சொல்லு', 'ம்']) waits.push(...step(t, sp(x)).say.map(l => l.text));
-  assert.ok(waits.filter(l => /நான் லைன்ல இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
+  assert.ok(waits.filter(l => /நான் line-லயே இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
   // Time questions: the time now, another time's tablets, the next calls. Never "now" tablets for a night question.
   const tm = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(tm, { type: 'start' });
   q = step(tm, sp('இப்போ டைம் என்ன?'));
@@ -352,6 +352,23 @@ assert.ok(!store.summaryDue());
   assert.ok(/voicemail/.test(q.end) && q.effects.some(e => e.kind === 'retry') && !q.say.length);
   q = step(startCall({ type: 'dose', p: jeeva, slot: 'morning' }), sp('At the tone, please record your message.'));
   assert.ok(/voicemail/.test(q.end));
+  // The 14:45 real call: a question back and "I never said I took it" are never "taken"; a tablet's look is checked.
+  const lc = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(lc, { type: 'start' });
+  step(lc, sp('இல்லையே Meena, கொஞ்சம் சொல்றீங்களா?'));
+  q = step(lc, sp('round-ஆ வெள்ளை color-ல இருக்குயா தானே?'));
+  assert.ok(/white round tablet தான் Glycomet/.test(q.say[0].text) && lc.phase === 'help', 'a question back is answered, not taken');
+  q = step(lc, sp('yellow color-ல ஒன்னு round-ஆ இல்லாம கொஞ்சம் different-ஆ இருக்கே.'));
+  assert.match(q.say[0].text, /yellow oval tablet தான் Telma/);
+  q = step(lc, sp('நான் சொல்ல போட்டேன்னு சொல்லவில்லையே.'));
+  assert.ok(!q.end && lc.phase === 'help' && !q.say.some(l => /போட்டாச்சு/.test(l.text)), 'never said taken');
+  assert.equal(step(lc, { type: 'llm', intent: 'taken', reply: 'சரி' }).end, null, "the model's 'taken' for that line is ignored");
+  q = step(lc, sp('yellow tablet round-ஆ இருக்கு'));
+  assert.ok(/இப்போ எடுக்க வேண்டாம்/.test(q.say[0].text) && q.effects.some(e => e.kind === 'ticket'), 'a different shape: not now, the doctor hears');
+  // Review: a symptom that names a tablet is never "that's the right tablet"; "சொல்லலாம்" is not "I didn't say".
+  const sy = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(sy, { type: 'start' });
+  q = step(sy, sp('white tablet சாப்பிட்டு தலை சுத்துற மாதிரி இருக்கு'));
+  assert.ok(!q.say.some(l => /அது சரி தான்/.test(l.text)), 'a symptom goes to the danger check or the model');
+  assert.notEqual((await import('./public/core.js')).classify('ரெண்டும் போட்டுட்டேன், உங்ககிட்ட சொல்லலாம்னு இருந்தேன்').intent, 'not_taken');
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
