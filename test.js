@@ -357,6 +357,7 @@ assert.ok(!store.summaryDue());
   q = step(vm, sp('போடுறதுக்கு voice mail.'));
   assert.ok(/voicemail/.test(q.end) && q.effects.some(e => e.kind === 'retry') && !q.say.length);
   q = step(startCall({ type: 'dose', p: jeeva, slot: 'morning' }), sp('At the tone, please record your message.'));
+  { const v = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(v, { type: 'start' }); step(v, sp('ம்.')); assert.ok(/voicemail/.test(step(v, sp('The person you are trying to reach is not available.')).end), 'the 14:56 call'); }
   assert.ok(/voicemail/.test(q.end));
   // The 14:45 real call: a question back and "I never said I took it" are never "taken"; a tablet's look is checked.
   const lc = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(lc, { type: 'start' });
