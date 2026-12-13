@@ -44,6 +44,16 @@ function goalFor(s) {
 
 // A model reply that names another time's tablet as if it were due now (a real call: "the pink Atorva is still
 // pending" on a morning call). Saying it is for another time ("night", "not now") is fine.
+// "wait 2 seconds" / "ஒரு 5 செகண்ட்" / "एक मिनट": how long to wait before checking in (10 s when no number).
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10, ஒரு: 1, ரெண்டு: 2, மூணு: 3, அஞ்சு: 5, பத்து: 10, एक: 1, दो: 2, तीन: 3, पांच: 5, पाँच: 5, दस: 10 };
+export function waitSeconds(text) {
+  const t = String(text ?? '').toLowerCase();
+  const m = t.match(/(\d+|one|two|three|four|five|ten|ஒரு|ரெண்டு|மூணு|அஞ்சு|பத்து|एक|दो|तीन|पांच|पाँच|दस)\s*(sec|second|செகண்ட்|நொடி|सेकंड|min|minute|நிமிஷ|நிமிட|मिनट)/i);
+  if (!m) return 10;
+  const n = Number(m[1]) || NUM[m[1]] || 1, minutes = /min|நிமி|मिनट/i.test(m[2]);
+  return Math.min(120, Math.max(2, minutes && !/\d/.test(m[1]) && n === 1 ? 10 : minutes ? n * 60 : n)); // "a minute" said loosely: check in at 10 s
+}
+
 export function offTimeMention(s, text) {
   if (s?.type !== 'dose' || !text) return false;
   const named = medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]);
@@ -142,6 +152,9 @@ export function step(s, input) {
   };
   const goodbye = () => { const p = s.pending; s.pending = null; out.effects.push(...(p?.effects ?? [])); add('bye'); return finish(p?.outcome ?? 'done'); };
   const taken = () => {
+    // A first "yes" is confirmed once, tablet by tablet, before the call closes (a patient said "yes", then
+    // "no, I haven't taken the yellow one" after the goodbye).
+    if (s.phase === 'dose' && !input.key && !s.missing?.length && !s.confirmTaken) { s.confirmTaken = true; add('doseConfirm'); return listen('confirm', 'yesno'); }
     if (s.missing?.length) { s.helped = s.missing; add('helpDone'); dose('taken', 'taken'); return closing('taken (missing tablet taken during the call)'); }
     if (s.p.proxy) { add('doseThanksFamily'); dose('taken'); out.effects.at(-1).by = 'family'; return closing('taken (given by family)'); }
     add('doseThanks'); dose('taken'); return closing('taken');
@@ -181,7 +194,7 @@ export function step(s, input) {
     const named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))].filter(m => s.meds.includes(m));
     if (named.length !== 1) return null;
     // "white மட்டும் போட்டேன்" / "I took only the white one": that one taken, the rest still due.
-    if (classify(text).intent === 'taken' && !isQuestionBack(text) && !/only that\b|that only|மட்டுமா|सिर्फ़ वो\??$/i.test(text.trim())) {
+    if (s.inConfirm || (classify(text).intent === 'taken' && !isQuestionBack(text) && !/only that\b|that only|மட்டுமா|सिर्फ़ वो\??$/i.test(text.trim()))) { // at "you took both?", "only the white one" means only that one was taken
       return partly({ took: [named[0].name], missing: s.meds.filter(m => m !== named[0]).map(m => m.name) });
     }
     add('onlyThis', { meds: s.meds, rest: s.meds.filter(m => m !== named[0]) });
@@ -263,7 +276,7 @@ export function step(s, input) {
   const waitOn = (label = 'taking it now') => {
     if (!s.waitSaid) add('helpWait');
     s.waitSaid = (s.waitSaid ?? 0) + 1;
-    return listen('help', 'yesno', { timeout: 45, label });
+    return listen('help', 'yesno', { timeout: s.waitFor ?? 10, label });
   };
   // Some tablets taken, some not: name the missing one by colour and wait on the line while they take it.
   const medsNamed = list => s.meds.filter(m => (list ?? []).some(n => { const t = String(n).toLowerCase(); return t && (t.includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(t) || (m.colour && t.includes(m.colour))); }));
@@ -407,6 +420,8 @@ export function step(s, input) {
 
   // silence
   if (input.type === 'silence') {
+    if (s.phase === 'help' && (s.checks ?? 0) < 3) { s.checks = (s.checks ?? 0) + 1; s.waitFor = 10; add('helpCheck'); return listen('help', 'yesno', { timeout: 10, label: 'taking it now' }); } // taking the tablet: "are you back?" every 10 s, 3 times, then a call-back
+    if (s.phase === 'help') return notTaken();
     if (++s.silences > 1) return s.phase === 'med' ? (s.wrong.push(s.meds[s.i].name), nextMed()) : s.phase === 'qa' ? closeExplain() : s.phase === 'help' ? notTaken() : s.type === 'dose' && !s.retry ? (add('doseLater'), effect({ kind: 'retry', minutes: 30 }), finish('no reply: calling back later')) : unclearDose('no response: logged');
     add('silence');
     return reask();
@@ -446,16 +461,16 @@ export function step(s, input) {
     return askLLM();
   }
   if (s.phase === 'confirm') {
+    { s.phase = 'dose'; s.inConfirm = true; const q = onlyCheck(input.text) ?? lookCheck(input.text); s.inConfirm = false; if (q) return q; s.phase = 'confirm'; } // "only the white one": the rest is still due
     if (speech.intent === 'taken') return taken();
-    if (speech.intent === 'not_taken') return notTaken();
-    return yesNo();
+    if (speech.intent === 'not_taken') { s.phase = 'dose'; return notTaken(); } // "no, not the yellow": help, as on the first answer
   }
   // dose. Replies the rules settle before the LLM: a family member, a double dose, tablets run out, "later", "say again".
   if (s.type === 'dose' && ['dose', 'confirm', 'help'].includes(s.phase)) {
     const sig = signals(input.text);
     if (sig.timeNow) { add('timeNow'); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask(); } // "what time is it?"
     if (sig.hear && speech.intent !== 'taken' && speech.intent !== 'not_taken') { add('canHear'); return reask(); } // "can you hear me?": yes, then the question
-    if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; return waitOn(); }
+    if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; s.checks = 0; s.waitFor = waitSeconds(input.text); return waitOn(); } // "wait 2 seconds": exactly that long
     { const q = !sig.double && !sig.ranOut ? greetBack(input.text) ?? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
     if (sig.which && !sig.double && !sig.ranOut) return whichNow();
     if (sig.double) return doubleDose(input.text);

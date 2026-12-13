@@ -101,6 +101,7 @@ export async function render(el) {
     try { ai = await api('/parse', { method: 'POST', body: { text } }); } catch { /* no AI on this server: the rules alone */ }
     if (ticket !== reading || !alive) return; // a newer read started, or the screen was left
     const pt = { ...rules.patient, ...filled(ai?.patient), family: ai?.patient?.family?.name || ai?.patient?.family?.phone ? ai.patient.family : rules.patient.family };
+    if (pt.phone) pt.phone = String(pt.phone).replace(/\D/g, '').slice(-10); // "+91 98765 43210" -> 9876543210, so the 10-digit check (and the spoken question) sees it
     for (const [k, v] of [['name', pt.name], ['age', pt.age], ['phone', pt.phone], ['gender', pt.gender]]) if (v && !s.edited.has(k)) setField(k, v);
     const lang = pt.lang === 'en' || /\benglish\b/i.test(text) ? 'English' : pt.lang === 'hi' ? 'Hindi' : pt.lang === 'ta' ? 'Tamil' : '';
     if (lang && !s.edited.has('language')) setField('language', lang);
@@ -253,7 +254,7 @@ export async function render(el) {
     asking = me;
     for (let round = 0; round < 4 && alive && !me.cancelled; round++) {
       let q, apply;
-      if (!/^[6-9]\d{9}$/.test(s.p.phone)) { q = 'What is the patient\'s mobile number?'; apply = a => { const d = spokenDigits(a).replace(/\D/g, '').slice(-10); if (d) setField('phone', d); }; }
+      if (!/^[6-9]\d{9}$/.test(String(s.p.phone).replace(/\D/g, '').slice(-10))) { q = 'What is the patient\'s mobile number?'; apply = a => { const d = spokenDigits(a).replace(/\D/g, '').slice(-10); if (d) setField('phone', d); }; }
       else if (!s.p.language) { q = 'Should the calls be in Tamil, Hindi or English?'; apply = a => { const l = /hindi/i.test(a) ? 'Hindi' : /english/i.test(a) ? 'English' : /tamil/i.test(a) ? 'Tamil' : ''; if (l) setField('language', l); }; }
       else if (s.guardians.some(g => g.name && !g.number)) {
         const g = s.guardians.find(x => x.name && !x.number);

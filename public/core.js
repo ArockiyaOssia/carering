@@ -304,7 +304,7 @@ const SIGNALS = {
   timeNow: ['டைம் என்ன', 'டைம் எவ்வளவு', 'மணி என்ன', 'மணி எத்தனை', 'எத்தனை மணி', 'what time is it', "what's the time", 'what is the time', 'कितने बजे', 'टाइम क्या', 'time क्या', 'समय क्या', 'time kya', 'mani enna', 'time enna'],
   hear: ['கேக்குதா', 'கேட்குதா', 'கேக்கறீங்களா', 'can you hear', 'are you there', 'hello hello', 'सुनाई दे रहा', 'सुन रहे', 'sunai de raha', 'kekkutha'],
   // "I'm going to take it now": wait on the line.
-  goingTo: ['போட போறேன்', 'போடப்போறேன்', 'இப்போ போடறேன்', 'இப்போ போடுறேன்', 'எடுக்கப்போறேன்', 'going to take', 'taking it now', "i'll take it now", 'will take now', 'अभी लेता', 'अभी लेती', 'ले रहा हूँ', 'ले रही हूँ'],
+  goingTo: ['wait', 'one minute', 'one second', 'give me a minute', 'hold on', 'let me take', 'ஒரு நிமிஷம்', 'ஒரு நிமிடம்', 'ஒரு செகண்ட்', 'இருங்க', 'wait பண்ணுங்க', 'எடுத்துட்டு வரேன்', 'போட்டுட்டு வரேன்', 'एक मिनट', 'रुकिए', 'रुको', 'ले के आता', 'लेकर आता', 'போட போறேன்', 'போடப்போறேன்', 'இப்போ போடறேன்', 'இப்போ போடுறேன்', 'எடுக்கப்போறேன்', 'going to take', 'taking it now', "i'll take it now", 'will take now', 'अभी लेता', 'अभी लेती', 'ले रहा हूँ', 'ले रही हूँ'],
   // Another time than now ("tomorrow", "at night"): the whole schedule, not just this time's tablets.
   otherTime: ['நாளைக்கு', 'நைட்டுக்கு', 'நைட் என்ன', 'ராத்திரிக்கு', 'மதியம் என்ன', 'tomorrow', 'at night', 'in the night', 'kal ', 'कल', 'रात को', 'रात में'],
   // Did not hear: say it again, no LLM round trip.
@@ -514,7 +514,7 @@ const TPL = {
     : [`${looks('ta', c.meds)}${c.meds.length > 1 ? ', ரெண்டும்' : ''} எடுத்துக்கிட்டீங்களா?`, `${looks('hi', c.meds)}${c.meds.length > 1 ? ', दोनों' : ''} ले लीं?`, `Have you taken the ${looks('en', c.meds)}?`]),
   doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} tablets: ${looks('ta', c.meds)}. எடுத்துக்கிட்டீங்களா?`, `${c.p.name} जी, ${c.slot} की tablets: ${looks('hi', c.meds)}। ले लीं?`, `Your ${c.slot} tablets: the ${looks('en', c.meds)}. Have you taken them?`],
   doseThanks: c => [`Super ${honour(c.p)}, ${looks('ta', c.meds)} போட்டாச்சு. thanks.`, `बढ़िया जी, ${looks('hi', c.meds)} ले ली। थैंक यू।`, `Great, you took the ${looks('en', c.meds)}. Thank you.`],
-  doseConfirm: c => [`${looks('ta', c.meds)} போட்டீங்க, சரியா ${honour(c.p)}?`, `${looks('hi', c.meds)} ले ली, सही है जी?`, `You took the ${looks('en', c.meds)}, right?`],
+  doseConfirm: c => [`ஒரு confirm-க்கு ${honour(c.p)}: ${looks('ta', c.meds)}${c.meds.length > 1 ? ' ரெண்டும்' : ''} எடுத்துக்கிட்டீங்க, சரியா?`, `बस confirm कर लूँ जी: ${looks('hi', c.meds)}${c.meds.length > 1 ? ', दोनों' : ''} ले लीं, सही है?`, `Just to confirm, you took ${c.meds.length > 1 ? 'both ' : ''}the ${looks('en', c.meds)}?`],
   doseLater: c => [`சரி ${honour(c.p)}, half an hour கழிச்சு call பண்றேன்.`, 'ठीक है जी, half an hour बाद फिर call करूँगी।', "Okay, I'll call you again in half an hour."],
   noise: () => ['கொஞ்சம் noise-ஆ இருக்கு, திரும்ப சொல்லுங்க.', 'आवाज़ साफ़ नहीं आई, फिर से बोलिए।', "It's a bit noisy, please say that again."],
   keypad: c => [`${honour(c.p)}, tablet போட்டீங்களா? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'जी, दवाई ले ली? बस हाँ या ना बोलिए।', 'Have you taken them? Just say yes or no.'],
@@ -569,6 +569,8 @@ const TPL = {
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${HI_SLOT[t]}: ${m.map(x => `${lookText('hi', x)} ${x.name}`).join(', ')}`).join('। ') + '।',
     (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${t[0].toUpperCase() + t.slice(1)}: ${m.map(x => `the ${lookText('en', x)}, ${x.name}`).join('; ')}`).join('. ') + '.'],
   // Waiting on the line, said once in full, then short and varied (it was said six times on a real call).
+  // Waiting while they take it: a check-in after the wait (every 10 s).
+  helpCheck: c => [`${honour(c.p)}, வந்துட்டீங்களா? tablet எடுத்துக்கிட்டீங்களா?`, `जी, आ गए? tablet ले ली?`, 'Are you back? Have you taken it?'],
   helpWaitShort: c => [[`சரி ${honour(c.p)}, நான் wait பண்றேன்.`, `போட்டதும் சொல்லுங்க ${honour(c.p)}.`][(c.n ?? 0) % 2], [`ठीक है ${honour(c.p)}, मैं रुकी हूँ।`, `ले लें तो बताइए ${honour(c.p)}।`][(c.n ?? 0) % 2], ["Take your time, I'm here.", 'Tell me once you have taken it.'][(c.n ?? 0) % 2]],
   // "Is this call for morning or night?"
   // Asked again: say it another way, and that the other time gets its own call.

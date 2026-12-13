@@ -117,7 +117,10 @@ await hook('voice', id2, { ...CALL2, CallStatus: 'in-progress' });
 heardNext.push('எடுத்துட்டேன் மா');
 const rec = 'https://media.plivo.com/v1/Account/MATESTID/Recording/late-1.wav';
 [status, , xml] = await hook('gather', id2, { ...CALL2, RecordUrl: rec, RecordingDuration: '2', RecordingDurationMs: '2100', RecordingID: 'late-1' });
-assert.ok(xml.includes('<Record') && !xml.includes('<Hangup/>'), '"anything else?" first');
+assert.ok(xml.includes('<Record') && !xml.includes('<Hangup/>'), '"just to confirm?" first');
+heardNext.push('ஆமா'); // yes to "just to confirm, you took both?"
+[status, , xml] = await hook('gather', id2, { ...CALL2, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/yes-1.wav', RecordingDuration: '1', RecordingDurationMs: '800', RecordingID: 'yes-1' });
+assert.ok(xml.includes('<Record') && !xml.includes('<Hangup/>'), '"anything else?" next');
 heardNext.push('இல்ல');
 [status, , xml] = await hook('gather', id2, { ...CALL2, RecordUrl: 'https://media.plivo.com/v1/Account/MATESTID/Recording/bye-1.wav', RecordingDuration: '1', RecordingDurationMs: '900', RecordingID: 'bye-1' });
 assert.ok(xml.includes('<Hangup/>'), xml);
