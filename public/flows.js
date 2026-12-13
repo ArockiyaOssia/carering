@@ -51,6 +51,11 @@ export function step(s, input) {
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
+  // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
+  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && signals(input.text).voicemail && s.history.filter(h => h.who === 'patient').length <= 3) {
+    out.effects.push({ kind: 'retry', minutes: 30 });
+    s.phase = 'done'; out.end = 'not answered (voicemail): calling back'; return out;
+  }
   // ----- shared moves -----
   const red = (flag, text) => { add('redAction'); effect({ kind: 'alert', flag, text }); return finish(`RED FLAG: ${FLAG_EN[flag] ?? FLAG_EN.other}`); };
   const onFlag = c => { // danger words win; ask once only if the line was unclear or had a "no" in it

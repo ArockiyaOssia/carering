@@ -346,6 +346,12 @@ assert.ok(!store.summaryDue());
   const { callSystemPrompt: csp } = await import('./llm.js');
   const tp = csp({ patient: { ...jeeva, savedAt: Date.now() - 86_400_000, call: { type: 'dose', slot: 'morning' } }, plan: jeeva.plan, goal: 'g' });
   assert.ok(/TIME: now is .* India time\. This is the morning tablet call\. Tablet calls come every day at morning 8 AM, night 9 PM; today is day 2 of/.test(tp));
+  // Voicemail answered (a real call): nothing said to it, a call-back booked.
+  const vm = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(vm, { type: 'start' });
+  q = step(vm, sp('போடுறதுக்கு voice mail.'));
+  assert.ok(/voicemail/.test(q.end) && q.effects.some(e => e.kind === 'retry') && !q.say.length);
+  q = step(startCall({ type: 'dose', p: jeeva, slot: 'morning' }), sp('At the tone, please record your message.'));
+  assert.ok(/voicemail/.test(q.end));
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });

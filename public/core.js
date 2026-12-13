@@ -296,6 +296,8 @@ const SIGNALS = {
   which: ['என்ன மாத்திரை போடணும்', 'என்ன மாத்', 'என்ன போடணும்', 'அதை மட்டும் சொல்லு', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
     'which tablet', 'what tablet', 'which one', 'what should i take', 'what do i take', 'tell me which', 'क्या लेना है', 'कौन सी लूं', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
   // "Can you hear me?": say yes first.
+  // The phone's voicemail or the network's recorded message answered, not a person (a real call hit voicemail).
+  voicemail: ['voice mail', 'voicemail', 'record your message', 'at the tone', 'after the tone', 'after the beep', 'leave a message', 'leave your message', 'not reachable', 'switched off', 'please try later', 'please try again later', 'the number you have dialled', 'the number you have dialed', 'the subscriber', 'currently busy', 'நீங்கள் அழைக்கும்', 'நீங்கள் டயல் செய்த', 'தொடர்பு கொள்ள முடியவில்லை', 'ஸ்விட்ச் ஆஃப்', 'आप जिस नंबर', 'जिस नंबर पर', 'स्विच ऑफ', 'कृपया थोड़ी देर बाद'],
   timeNow: ['டைம் என்ன', 'டைம் எவ்வளவு', 'மணி என்ன', 'மணி எத்தனை', 'எத்தனை மணி', 'what time is it', "what's the time", 'what is the time', 'कितने बजे', 'टाइम क्या', 'time kya', 'mani enna', 'time enna'],
   hear: ['கேக்குதா', 'கேட்குதா', 'கேக்கறீங்களா', 'can you hear', 'are you there', 'hello hello', 'सुनाई दे रहा', 'सुन रहे', 'sunai de raha', 'kekkutha'],
   // "I'm going to take it now": wait on the line.
