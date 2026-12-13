@@ -180,6 +180,8 @@ const ROUTES = [
     dirty();
     return { ok: true };
   }],
+  // The server's AI reading of a dictation: { patient, medicines, warnings, source }; 503 when no AI is set.
+  ['POST', /^\/parse$/, (m, b) => call('/api/parse', { method: 'POST', body: { text: b.text } })],
   ['POST', /^\/flags\/([\w-]+)\/handle$/, async (m, b) => { const r = await call(`/api/alerts/${m[1]}/handle`, { method: 'POST', body: { note: b.note } }); dirty(); return r; }],
   ['POST', /^\/flags\/([\w-]+)\/seen$/, async m => { const r = await call(`/api/alerts/${m[1]}/seen`, { method: 'POST', body: {} }); dirty(); return r; }],
   ['POST', /^\/questions\/([\w-]+)\/translate$/, async (m, b) => {

@@ -28,6 +28,12 @@ assert.deepEqual(plan.warnings, ['giddiness', 'leg swelling']);
 const ramesh = parsePrescription('Ramesh, 58. Amlodipine 5 OD morning, Glimepiride 1 before breakfast, one month.');
 assert.deepEqual(ramesh.medicines.map(m => [m.times, m.food, m.days]), [[['morning'], 'any', 30], [['morning'], 'before', 30]]);
 
+// Warning signs end with their sentence: a tablet dictated after them is still read, with its own duration.
+const late = parsePrescription('Saroja, 68. Glycomet 500 BD after food, Atorva 10 HS, three months. Warn giddiness, leg swelling. Pan 40 OD morning before food, 14 days.');
+assert.deepEqual(late.medicines.map(m => [m.name, m.days]), [['Glycomet', 90], ['Atorva', 90], ['Pan', 14]]);
+assert.deepEqual(late.warnings, ['giddiness', 'leg swelling']);
+assert.deepEqual(parsePrescription('Ravi, 40. Warn chest pain. Glycomet 500 BD, 30 days.').medicines.map(m => [m.name, m.days]), [['Glycomet', 30]]);
+
 // Never guess: unknown drug, OD without a time, and no duration are flagged for the doctor.
 const unsure = parsePrescription('Ravi, 40. Xyzzol 20 OD.');
 assert.deepEqual(unsure.medicines[0].uncertain, ['name', 'times', 'days']);
