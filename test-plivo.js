@@ -167,7 +167,7 @@ assert.ok(missed[0].effects[0].meds.every(m => m.status === 'missed'), 'each tab
 
 // 10. Explain call: opens in English and asks the language by voice, heard in any language; after "Hindi" the replies are heard in Hindi.
 plivoReply = { status: 201, body: { request_uuid: 'req-5' } };
-const id5 = await placeCall(BASE, { p, type: 'explain' }, () => {});
+const id5 = await placeCall(BASE, { p: { ...p, askLang: true }, type: 'explain' }, () => {}); // no language chosen in the form: the call asks
 const CALL5 = { ...CALL, CallUUID: 'call-5', RequestUUID: 'req-5' };
 [, , xml] = await hook('voice', id5, CALL5);
 assert.ok(xml.includes('<Record ') && !xml.includes('<GetInput '), xml);

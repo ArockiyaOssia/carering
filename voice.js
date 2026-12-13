@@ -322,6 +322,28 @@ export const sttName = () => sttProviders().filter(p => !isDown(p.id)).map(p => 
 // Transcribe one short utterance (under 30 s). `audio` is a WAV file or, with { pcm: true }, raw 16 kHz PCM.
 // Returns { transcript, language, source }.
 // Also called as stt(audio, lang, 'audio/wav', { only, keyterms }) by the doctor's dictation (medical terms to expect).
+// The doctor's dictation on the New prescription page: accuracy over speed, so one batch request when they stop.
+// Deepgram Nova-3 Medical with the medicine names and shorthand as keyterms (10 of 10 names and both mobile
+// numbers right on a spoken prescription, about 2 s for 20 s of speech); Nova-3 en-IN if it fails.
+export const dictationReady = () => keysFor('DEEPGRAM_API_KEY').length > 0;
+export async function dictate(audio, keyterms = []) {
+  const terms = [...new Set(keyterms.map(t => String(t).trim()).filter(t => t && t.length <= 40))].slice(0, 90);
+  const q = model => `model=${model}&smart_format=true&numerals=true&punctuate=true${model === 'nova-3' ? '&language=en-IN' : ''}${terms.map(t => `&keyterm=${encodeURIComponent(t)}`).join('')}`;
+  const keys = pool('DEEPGRAM_API_KEY'), errors = [];
+  for (const model of ['nova-3-medical', 'nova-3']) {
+    for (const key of keys.order()) {
+      try {
+        const r = await fetch(`https://api.deepgram.com/v1/listen?${q(model)}`, { method: 'POST', headers: { Authorization: `Token ${key}`, 'content-type': 'audio/wav' }, body: audio, signal: AbortSignal.timeout(30_000) });
+        if (!r.ok) { const body = await r.text(); const why = classifyKey({ status: r.status, text: body }); if (why) { keys.report(key, why); continue; } throw new Error(`Deepgram ${model} ${r.status}: ${body.slice(0, 120)}`); }
+        keys.ok(key);
+        const j = await r.json(), alt = j.results?.channels?.[0]?.alternatives?.[0];
+        return { transcript: alt?.transcript ?? '', confidence: alt?.confidence ?? null, provider: `Deepgram ${model}` };
+      } catch (e) { errors.push(e.message); break; }
+    }
+  }
+  throw new Error(`dictation failed: ${errors.join('; ') || 'no Deepgram key'}`);
+}
+
 export async function stt(audio, lang, a3 = {}, a4 = {}) {
   const opts = typeof a3 === 'string' ? a4 ?? {} : a3 ?? {};
   const { pcm = false, only } = opts, terms = (opts.keyterms ?? []).filter(Boolean), hints = opts.hints ?? terms.join(', ');

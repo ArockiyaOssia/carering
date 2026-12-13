@@ -23,6 +23,9 @@ export class Mic {
     node.connect(this.ctx.destination); // outputs silence; needed for the processor to run
   }
 
+  // Release the microphone (the browser's recording light goes off).
+  close() { try { this.stream?.getTracks().forEach(t => t.stop()); this.ctx?.close(); } catch { /* already closed */ } this.ctx = null; this.stream = null; this.capture = null; }
+
   on(event, fn) { this.handlers[event].add(fn); return () => this.handlers[event].delete(fn); }
   emit(event) { for (const fn of [...this.handlers[event]]) fn(); }
   threshold() { return this.strict ? Math.max(0.03, this.floor * 5) : Math.max(0.012, this.floor * 3); }

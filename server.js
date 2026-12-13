@@ -9,7 +9,7 @@ import { parsePlan, answerDoubt, converse, llmName, translateForPatient, draftRe
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { loadDenoise, setNoiseTuning, noiseTuning, denoiseWanted } from './denoise.js';
-import { tts, speak, stt, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath, voiceProviders, setVoiceChoice, voiceChoice } from './voice.js';
+import { tts, speak, stt, dictate, dictationReady, prewarm, voiceReady, voiceName, sttReady, sttName, audioPath, voiceProviders, setVoiceChoice, voiceChoice } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls, attachStream, setIntroSource, setStreamMode } from './phone.js';
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue, patientByToken, familyView, familyQuestion, ensureFamilyToken, setVars, sendFamilyLink, setCalls, saveReport, callReport, onPhone, ticketView, alertList, markAlert, savedAnswers, addSavedAnswer, deleteSavedAnswer, callList, callById, setCare, pharmacyList, dispense } from './store.js';
 import { SLOTS, medsFor, fixDosing, spokenNumbers } from './public/core.js';
@@ -98,7 +98,8 @@ function cleanMedicine(m, i, str) {
 }
 function checkPrescription(b) {
   const p = b?.patient ?? {}, meds = b?.plan?.medicines;
-  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !['ta', 'hi', 'en'].includes(p.lang) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile, the language and at least one medicine are needed.');
+  const askLang = !['ta', 'hi', 'en'].includes(p.lang); // no language chosen in the form: the first call asks which one
+  if (!String(p.name ?? '').trim() || !MOBILE.test(String(p.phone)) || !Array.isArray(meds) || !meds.length) throw fail(400, 'Patient name, a 10-digit mobile and at least one medicine are needed.');
   const str = (v, n = 60) => String(v ?? '').trim().slice(0, n);
   // guardians[] (the new form) or the single family contact (the old form): both are kept in step.
   const old = { name: str(p.family?.name) || 'Family', relation: str(p.family?.relation, 20), phone: ANY_PHONE(cleanPhone(p.family?.phone)) ? cleanPhone(p.family?.phone) : '' };
@@ -107,7 +108,7 @@ function checkPrescription(b) {
   const family = guardians[0] ? { name: guardians[0].name, relation: guardians[0].relation, phone: guardians[0].phone } : old;
   return {
     ...(p.id && { pid: str(p.id, 20) }), // re-saving a patient who shares a phone with someone else
-    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: p.lang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',
+    name: str(p.name), age: Number(p.age) || '', phone: String(p.phone), lang: askLang ? 'ta' : p.lang, langConfirmed: !askLang, askLang, gender: p.gender === 'M' ? 'M' : 'F', doctor: db.settings.doctorName || 'Dr. Meena',
     family, guardians,
     town: str(p.town, 40), conditions: str(p.conditions, 120), diagnosis: str(p.diagnosis, 120), advice: str(p.advice, 300), followUp: str(p.followUp, 40),
     hearingMode: p.hearingMode === true,
@@ -206,7 +207,7 @@ async function route(req, res, url) {
   if (req.method === 'POST' && (PAID.has(pathname) || pathname.startsWith('/api/reports')) && overBudget(req)) return send(res, 429, { error: 'Too many requests. Please wait a few minutes.' });
   const host = String(req.headers.host ?? '');
   if (fromThisMachine(req) && allowedHost(host)) seenBase = `https://${host}`;
-  const config = () => ({ voice: voiceReady(), voiceName: voiceName(), voices: voiceProviders(), voiceFirst: voiceChoice(), stt: sttReady(), sttName: sttName(), stream: phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off', noiseFilter: denoiseWanted(), noise: noiseTuning(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
+  const config = () => ({ voice: voiceReady(), voiceName: voiceName(), voices: voiceProviders(), voiceFirst: voiceChoice(), stt: sttReady(), sttName: sttName(), stream: phoneProvider() === 'Plivo' && process.env.PHONE_STREAM !== 'off', noiseFilter: denoiseWanted(), noise: noiseTuning(), dictation: dictationReady() ? 'Deepgram Nova-3 Medical' : null, llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
     return send(res, 200, { config: config(), settings: db.settings, reports: (db.reports ?? []).slice(0, 50).map(r => ({ id: r.id, title: r.title, type: r.type, patient: r.patient.name, department: r.department, doctor: r.doctor, at: r.at, call: r.call ? true : undefined })), patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets.map(t => ticketView(t)), alerts: alertList(), savedAnswers: savedAnswers(), messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls(), summary: summary() });
@@ -416,14 +417,18 @@ async function route(req, res, url) {
   }
   if (req.method === 'POST' && pathname === '/api/stt') {
     const lang = url.searchParams.get('lang'), only = url.searchParams.get('provider') || undefined;
-    if (!voiceReady() || ![...LANGS, 'auto'].includes(lang) || (only && !voiceProviders()[only])) return send(res, 400, { error: 'speech-to-text key not set' });
-    const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
-    // Domain words to expect: a dictation's medical terms (ctx = rx or a report kind), or a call's tablet names (terms).
     const ctx = url.searchParams.get('ctx'), terms = String(url.searchParams.get('terms') ?? '').split('|').map(t => t.trim()).filter(Boolean).slice(0, 50);
+    const nova = Boolean(ctx) && dictationReady() && !only; // a doctor's dictation: Deepgram Nova (batch, most accurate)
+    if ((!voiceReady() && !nova) || ![...LANGS, 'auto'].includes(lang) || (only && !voiceProviders()[only])) return send(res, 400, { error: 'speech-to-text key not set' });
+    const audio = await readBytes(req, ctx ? 8_000_000 : 2_000_000); // a dictation can run ~4 minutes of 16 kHz WAV; a call turn ~60 s
+    // Domain words to expect: a dictation's medical terms (ctx = rx or a report kind), or a call's tablet names (terms).
     try {
-      const out = await stt(audio, lang, 'audio/wav', { only, keyterms: ctx ? dictationTerms(ctx) : terms });
+      let out = null;
+      if (nova) try { out = await dictate(audio, [...dictationTerms(ctx), ...terms, 'son', 'daughter', 'mobile']); } catch (e) { console.warn(`${e.message}; falling back`); }
+      out ??= await stt(audio, lang, 'audio/wav', { only, keyterms: ctx ? dictationTerms(ctx) : terms });
       if (!ctx) return send(res, 200, out);
-      const text = fixDosing(spokenNumbers(out.transcript)); // numbers and dose shorthand as a doctor writes them
+      const plain = String(out.transcript ?? '').replace(/\((\d{3})\)\s?(\d{3})-(\d{4})/g, '$1$2$3').replace(/\bSun (?=[A-Z][a-z]+)/g, 'Son '); // Indian mobiles, not US format; "son Karthik"
+      const text = fixDosing(spokenNumbers(plain)); // numbers and dose shorthand as a doctor writes them
       return send(res, 200, { ...out, transcript: ctx === 'rx' ? text : checkTerms(text).text }); // reports: spine levels too (L4-L5)
     } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }

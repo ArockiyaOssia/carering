@@ -188,5 +188,15 @@ try {
   assert.equal(out.clinicName, 'Meena Diabetes Clinic');
 }
 
+// Language: chosen in the form -> the first call starts in it; not chosen ('ask') -> the first call asks.
+{
+  const r = rx({ name: 'Lang Test', phone: '9876500077', lang: 'hi', guardians: [] });
+  await api('/api/prescriptions', r);
+  assert.ok(store.patient('9876500077').langConfirmed && !store.patient('9876500077').askLang && store.patient('9876500077').lang === 'hi');
+  await api('/api/prescriptions', rx({ name: 'Ask Test', phone: '9876500078', lang: 'ask', guardians: [] }));
+  const a = store.patient('9876500078');
+  assert.ok(a.askLang && !a.langConfirmed && a.lang === 'ta', JSON.stringify({ askLang: a.askLang, lc: a.langConfirmed, lang: a.lang }));
+}
+
 console.log('api checks passed');
 process.exit(0);
