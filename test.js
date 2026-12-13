@@ -101,10 +101,10 @@ assert.deepEqual(slim(run(dose({ retry: true }), [sp('innum illa')]).effects), [
 // Explain call: language first, then one tablet at a time, then doubts.
 call = startCall({ type: 'explain', p: saroja });
 out = step(call, { type: 'start' });
-assert.deepEqual(out.say.map(l => l.lang), ['en']); // opens in English and asks which language
-assert.ok(/English, Tamil or Hindi/.test(out.say[0].text) && out.listen.sttLang === 'auto');
+assert.deepEqual(out.say.map(l => l.lang), ['ta']); // opens in the doctor's chosen language (an English opening confused a Tamil-only patient) and asks
+assert.ok(/தமிழ், ஹிந்தி, இங்கிலீஷ்/.test(out.say[0].text) && out.listen.sttLang === 'auto');
 out = step(call, sp('Hello?')); // just picking up says nothing about the language: ask again
-assert.ok(call.phase === 'lang' && out.say[0].lang === 'en');
+assert.ok(call.phase === 'lang' && out.say[0].lang === 'ta');
 out = step(call, sp('हिंदी में बोलिए'));
 assert.ok(call.p.lang === 'hi' && out.effects.some(e => e.kind === 'lang' && e.lang === 'hi') && out.listen.sttLang === 'hi');
 assert.equal(call.phase, 'med');
@@ -264,6 +264,50 @@ assert.ok(!store.summaryDue());
   assert.deepEqual(timesSaid('मॉर्निंग और नाइट'), ['morning', 'night']);
   assert.deepEqual(timesSaid('டிபன் அப்புறம்'), ['morning']);
 }
+// Patient role-play findings (13 Dec): each one a rule that must not come back.
+{
+  const { startCall, step } = await import('./public/flows.js');
+  const sar = { ...saroja, langConfirmed: true };
+  const begin = (slot = 'morning', p = sar) => { const c = startCall({ type: 'dose', p, slot }); step(c, { type: 'start' }); return c; };
+  // Double dose: nothing more now, doctor told, never "can you take it now?".
+  let c = begin('night'), o = step(c, sp('ஐயோ, வெள்ளை மாத்திரை ரெண்டு தடவை போட்டுட்டேன்'));
+  assert.ok(o.effects.some(e => e.kind === 'ticket') && o.effects.some(e => e.kind === 'dose' && e.status === 'double') || c.pending?.effects.some(e => e.kind === 'dose' && e.status === 'double'));
+  assert.ok(!o.say.some(l => /போட்டுக்கலாமா|take them now/.test(l.text)) && c.phase === 'closing');
+  // Ran out: family and doctor told, the tablet saved as "out", no 30-minute call-back.
+  c = begin(); o = step(c, sp('வெள்ளை போட்டேன், மஞ்சள் மாத்திரை தீந்து போச்சு'));
+  const fx = [...o.effects, ...(c.pending?.effects ?? [])];
+  assert.ok(fx.some(e => e.kind === 'family') && !fx.some(e => e.kind === 'retry'));
+  assert.deepEqual(fx.find(e => e.kind === 'dose').meds.map(m => m.status), ['taken', 'out']);
+  // A son picks up: addressed as sir, asked about his mother, saved as given by family.
+  c = begin(); o = step(c, sp('ஹலோ, நான் ரவி, அவங்க பையன் பேசறேன்'));
+  assert.ok(/^சார், .*போட்டாங்களா/.test(o.say.at(-1).text), o.say.at(-1).text);
+  o = settle(c, step(c, sp('நான் தான் அம்மாவுக்கு மாத்திரை குடுத்தேன்')));
+  assert.equal(o.effects.find(e => e.kind === 'dose').by, 'family');
+  assert.ok(!o.say.some(l => /மேடம்/.test(l.text)), 'the son is never called madam');
+  // "Later, at the market": a call-back without "can you take it now?". "Say again": repeated without the LLM.
+  c = begin(); o = step(c, sp('மார்க்கெட்ல இருக்கேன், வீட்டுக்கு போய் போடறேன்'));
+  assert.ok(c.phase === 'closing' && !o.say.some(l => /போட்டுக்கலாமா/.test(l.text)));
+  c = begin(); o = step(c, sp('என்ன? கேக்கல'));
+  assert.ok(!o.llm && c.phase === 'dose' && /போட்டீங்களா/.test(o.say.at(-1).text));
+  // Can't find a tablet: described by look first; still not found: the doctor hears (a possible substitute).
+  c = begin(); o = step(c, sp('வெள்ளை போட்டேன், மஞ்சள் கலர் மாத்திரை கிடைக்கல'));
+  assert.ok(c.phase === 'help' && o.say.some(l => /மஞ்சள் கலர்/.test(l.text) && /Telma/.test(l.text)));
+  o = step(c, sp('ரெண்டும் வெள்ளையா தான் இருக்கு, மஞ்சள் இல்லையே'));
+  assert.ok([...o.effects, ...(c.pending?.effects ?? [])].some(e => e.kind === 'ticket' && /cannot find Telma/.test(e.question)));
+  // Explain call: opens in the doctor's language; "speak Tamil" in Tamil repeats the question instead of "இல்ல மேடம்".
+  c = startCall({ type: 'explain', p: saroja }); o = step(c, { type: 'start' });
+  assert.equal(o.say[0].lang, 'ta');
+  step(c, sp('தமிழ்'));
+  o = step(c, sp('தமிழ்ல பேசுங்க'));
+  assert.ok(!o.llm && !o.say.some(l => /^இல்ல/.test(l.text)) && c.phase === 'med');
+  // A doubt the model labels oddly still reaches the doctor; "N/A" never does.
+  c = startCall({ type: 'explain', p: { ...sar } }); step(c, { type: 'start' }); c.phase = 'qa';
+  o = step(c, { type: 'llm', intent: 'incorrect', reply: 'டாக்டர் கிட்ட கேக்கறேன்.', doctor_question: 'Can she skip the white tablet if sugar is normal?' });
+  assert.ok(o.effects.some(e => e.kind === 'ticket' && /skip/.test(e.question)));
+  c = begin(); o = step(c, { type: 'llm', intent: 'answered', reply: 'x', doctor_question: 'N/A' });
+  assert.ok(!o.effects.some(e => e.kind === 'ticket'));
+}
+
 // ---------- per-tablet doses and the family dashboard ----------
 {
   const { startCall, step } = await import('./public/flows.js');

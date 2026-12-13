@@ -256,7 +256,8 @@ const OTHER = ['amma illa', 'ayya illa', 'appa illa', 'avanga illa', 'veliya poi
   'அம்மா இல்ல', 'ஐயா இல்ல', 'அப்பா இல்ல', 'அவங்க இல்ல', 'வெளியே போயிருக்காங்க', 'வெளிய போயிருக்காங்க', 'घर पर नहीं', 'घर पे नहीं', 'वो नहीं है', 'वह नहीं है'];
 const TAKEN = ['eduthutten', 'eduthuten', 'eduthen', 'saapten', 'saapitten', 'saaptachu', 'saapitaachu', 'pottutten', 'aamaa', 'aama', 'aamam', 'aachu',
   'le liya', 'le li', 'kha liya', 'kha li', 'ho gaya', 'haan', 'yes', 'taken', 'took', 'done',
-  'எடுத்துட்டேன்', 'எடுத்துட்டே', 'எடுத்தேன்', 'சாப்டேன்', 'சாப்பிட்டேன்', 'சாப்டாச்சு', 'சாப்பிட்டாச்சு', 'போட்டுட்டேன்', 'போட்டேன்', 'ஆமா', 'ஆச்சு',
+  'எடுத்துட்டேன்', 'எடுத்துட்டே', 'எடுத்தேன்', 'சாப்டேன்', 'சாப்பிட்டேன்', 'சாப்டாச்சு', 'சாப்பிட்டாச்சு', 'போட்டுட்டேன்', 'போட்டேன்', 'ஆமா', 'ஆமாம்', 'ஆச்சு', 'போட்டாச்சு',
+  'போட்டுட்டாங்க', 'போட்டாங்க', 'சாப்டாங்க', 'சாப்பிட்டாங்க', 'எடுத்துட்டாங்க', 'குடுத்தேன்', 'குடுத்துட்டேன்', 'gave her', 'gave him', 'she took', 'he took', 'उन्होंने ले ली', 'दे दी',
   'ले लिया', 'ले ली', 'खा लिया', 'खा ली', 'हाँ', 'हां', 'हो गया', 'ले चुका', 'ले चुकी', 'ली है'];
 const NOT_TAKEN = ['innum illa', 'innum illai', 'illa', 'illai', 'illey', 'maranthutten', 'marandhutten', 'not yet', 'not taken', 'no', 'nahi', 'nahin', 'abhi nahi', 'nahi li', 'bhool', 'forgot',
   'இன்னும் இல்ல', 'இல்ல', 'இல்லை', 'மறந்துட்டேன்', 'சாப்பிடல', 'சாப்டல', 'எடுக்கல',
@@ -276,6 +277,26 @@ const ENTRIES = [
 ].sort((a, b) => b[1].length - a[1].length); // longest first: "innum illa" before "illa"
 
 // Intent of a reply, by meaning-lists in Tamil, Hindi and English (any script mix), never exact sentences.
+// What a dose-call reply says beyond taken / not taken. Rules first: these must never wait on (or be lost by) the LLM.
+const any = (t, list) => list.some(w => findAt(t, w) !== -1);
+const SIGNALS = {
+  // A son or daughter picked up: talk about the patient, address the family member, save "given by family".
+  family: ['பையன் பேசறேன்', 'பையன் பேசுறேன்', 'மகன் பேசறேன்', 'பொண்ணு பேசறேன்', 'பொண்ணு பேசுறேன்', 'மக பேசறேன்', 'மருமக', 'அவங்க பையன்', 'அவங்க பொண்ணு', 'அவரோட பையன்',
+    'பையன் தான்', 'பொண்ணு தான்', "i'm her son", "i'm his son", 'this is her son', 'this is his son', 'her daughter', 'his daughter', 'son here', 'daughter here', 'son speaking', 'daughter speaking',
+    'बेटा बोल', 'बेटी बोल', 'उनका बेटा', 'उनकी बेटी', 'beta bol', 'beti bol', 'unka beta', 'unki beti', 'paiyan pesaren', 'ponnu pesaren'],
+  // Took it twice: the doctor must know now, and nothing more is taken.
+  double: ['ரெண்டு தடவை', 'இரண்டு தடவை', 'ரெண்டு வாட்டி', 'ரெண்டு முறை', '2 தடவை', 'twice', 'two times', 'double dose', 'दो बार', 'do baar', 'rendu thadavai'],
+  // The tablets ran out: a call-back in 30 minutes cannot fix that; the family and doctor can.
+  ranOut: ['தீந்து போச்சு', 'தீர்ந்து போச்சு', 'தீந்துடுச்சு', 'தீர்ந்துடுச்சு', 'முடிஞ்சு போச்சு', 'காலி ஆயிடுச்சு', 'ran out', 'finished', 'no tablets left', 'none left', 'khatam', 'खत्म', 'ख़त्म', 'theernthu', 'mudinju'],
+  // Not now, later (out of the house): book the call-back without "can you take it now?".
+  later: ['அப்புறம் போடறேன்', 'அப்புறமா', 'வீட்டுக்கு போய்', 'வெளிய இருக்கேன்', 'வெளியே இருக்கேன்', 'மார்க்கெட்ல', 'கோயில்ல', 'later', 'not at home', 'outside now', 'बाद में', 'बाहर हूँ', 'घर जाकर'],
+  // Cannot find a tablet ("மஞ்சள் கிடைக்கல"): describe it by look; still not found, it may be a substitute: the doctor hears.
+  notFound: ['கிடைக்கல', 'கிடைக்கலை', 'காணோம்', 'காணல', 'இல்லையே', "can't find", 'cannot find', "couldn't find", 'not there', 'not finding', 'मिल नहीं', 'नहीं मिल', 'नहीं मिली', 'kidaikala', 'kaanom'],
+  // Did not hear: say it again, no LLM round trip.
+  repeat: ['கேக்கல', 'கேட்கல', 'என்ன சொன்னீங்க', 'திரும்ப சொல்லுங்க', 'சத்தமா', 'மறுபடியும் சொல்லுங்க', 'pardon', 'say again', 'say that again', "can't hear", 'cannot hear', 'what did you say', 'सुनाई नहीं', 'फिर से बोल', 'क्या बोला', 'दोबारा'],
+};
+export function signals(text) { const t = norm(text); return Object.fromEntries(Object.entries(SIGNALS).map(([k, list]) => [k, any(t, list)])); }
+
 export function classify(text) {
   let t = norm(text);
   const hits = [];
@@ -437,7 +458,7 @@ function lookText(lang, m) { // "white round tablet" in the patient's language
 }
 const medEn = m =>`${m.name}, ${COLOURS[m.colour] ? COLOURS[m.colour].en + ' ' : ''}tablet, ${enTimes(m.times)}${m.food !== 'any' ? ', ' + EN_FOOD[m.food] : ''}, for ${enDur(m.days)}.`;
 
-const honour = p => (p.lang === 'hi' ? 'जी' : p.gender === 'M' ? 'சார்' : 'மேடம்'); // "sir" / "madam": ஐயா sounded odd as an opener
+const honour = p => (p.lang === 'hi' ? 'जी' : (p.proxy ?? p.gender) === 'M' ? 'சார்' : 'மேடம்'); // "sir" / "madam" (the family member's, when one answers)
 const honourEn = p => (p.lang === 'en' ? '' : p.lang === 'hi' ? 'ji' : p.gender === 'M' ? 'sir' : 'madam');
 export const LANG_EN = { ta: 'Tamil', hi: 'Hindi', en: 'English' };
 const names = meds => meds.map(m => m.name).join(', ');
@@ -483,6 +504,10 @@ const TPL = {
   chooseLang: c => [`வணக்கம் ${c.p.name}, நான் ${c.doctor} கிளினிக்ல இருந்து பேசுறேன். தமிழ், ஹிந்தி, இங்கிலீஷ், எதுல பேசலாம்?`, `नमस्ते ${c.p.name} जी, मैं ${c.doctor} के क्लिनिक से बोल रही हूँ। हिंदी, तमिल या इंग्लिश, किसमें बात करें?`, `Hello ${c.p.name}, I'm calling from ${c.doctor}'s clinic about your new tablets. Which language would you like, English, Tamil or Hindi?`],
   langSet: c => ['சரி, தமிழ்ல பேசறேன்.', 'ठीक है, हिंदी में बात करती हूँ।', `Okay, I'll speak ${LANG_EN[c.p.lang] ?? 'Tamil'}.`],
   checkMed: c => [`${tabletWord('ta', c.med)}, ${c.med.name}, எப்போ சாப்பிடுவீங்க ${honour(c.p)}?`, `${tabletWord('hi', c.med)}, ${c.med.name}, कब लेंगे जी?`, `When will you take the ${tabletWord('en', c.med)}, ${c.med.name}?`],
+  doseAskFamily: c => [`${honour(c.p)}, ${c.p.name} அவங்க ${TA_SLOT[c.slot]} மாத்திரை போட்டாங்களா? ${looks('ta', c.meds)}.`, `${honour(c.p)}, क्या ${c.p.name} जी ने ${HI_SLOT[c.slot]} की दवाई ले ली? ${looks('hi', c.meds)}।`, `Has ${c.p.name} taken the ${c.slot} tablets: the ${looks('en', c.meds)}?`],
+  doseThanksFamily: c => [`சூப்பர் ${honour(c.p)}, ${c.p.name} அவங்களுக்கு ${looks('ta', c.meds)} குடுத்தாச்சுன்னு நோட் பண்ணிட்டேன். தேங்க்ஸ்.`, `बढ़िया ${honour(c.p)}, मैंने लिख लिया कि ${c.p.name} जी को ${looks('hi', c.meds)} दे दी। थैंक यू।`, `Thank you. I've noted that ${c.p.name} has had the ${looks('en', c.meds)}.`],
+  doubleDose: c => [`சரி ${honour(c.p)}, இப்போ வேற எந்த மாத்திரையும் போட வேண்டாம். ${c.doctor} கிட்ட இப்பவே சொல்றேன், கிளினிக்ல இருந்து கூப்பிடுவாங்க.`, `ठीक है जी, अभी और कोई दवाई मत लीजिए। मैं ${c.doctor} को अभी बताती हूँ, क्लिनिक से फ़ोन आएगा।`, `Okay. Please don't take any more tablets now. I'm telling ${c.doctor} right away, and the clinic will call you.`],
+  ranOut: c => [`சரி ${honour(c.p)}, ${looks('ta', c.meds)} தீந்துடுச்சுன்னு உங்க வீட்டுக்கும் ${c.doctor} கிட்டயும் இப்பவே சொல்றேன். மாத்திரை வந்ததும் போட்டுக்கோங்க.`, `ठीक है जी, ${looks('hi', c.meds)} ख़त्म हो गई है, मैं आपके घरवालों और ${c.doctor} को अभी बताती हूँ। दवाई आते ही ले लीजिए।`, `Okay. I'm telling your family and ${c.doctor} now that the ${looks('en', c.meds)} ran out. Please take it as soon as it arrives.`],
   helpNow: c => [`பரவாயில்ல ${honour(c.p)}. இப்போ போட்டுக்கலாமா? நான் லைன்லயே இருக்கேன்.`, 'कोई बात नहीं जी। अभी ले लेंगे? मैं लाइन पर ही हूँ।', "No problem. Can you take them now? I'll stay on the line."],
   helpWait: c => [`சரி ${honour(c.p)}, இப்போ போட்டுட்டு சொல்லுங்க. நான் லைன்ல இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
   helpDone: c => [`சூப்பர் ${honour(c.p)}, இப்போ எல்லா மாத்திரையும் போட்டாச்சு. தேங்க்ஸ்.`, 'बढ़िया जी, अब सब दवाई ले ली। थैंक यू।', 'Great, now all the tablets are taken. Thank you.'],

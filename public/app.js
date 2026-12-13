@@ -552,7 +552,7 @@ function stats(pid) {
   for (let i = d.length - 1; i >= 0 && d[i].status === 'missed'; i--) streak++;
   return { doses: d, taken, adherence: d.length ? Math.round((100 * taken) / d.length) : null, streak };
 }
-const DOSE_ICON = { taken: '✓', missed: '✕', unclear: '?' };
+const DOSE_ICON = { taken: '✓', missed: '✕', unclear: '?', partial: '½', double: '2×' }; // partial: some tablets taken; double: took one twice
 const callName = j => (j.type === 'explain' ? 'Explain call' : j.type === 'answer' ? (j.answer?.report ? 'Report call' : "Doctor's answer call") : `${SLOT_TIME[j.slot] ?? ''} dose call`) + (j.retry ? ' (call-back)' : '');
 // Days of tablets left in a course, counted from Save & send.
 const daysLeft = (p, m) => (m.days ? m.days - Math.floor((Date.now() - (p.savedAt ?? Date.now())) / 86_400_000) : null);

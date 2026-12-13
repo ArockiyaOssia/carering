@@ -313,10 +313,14 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
   await until(() => c.rt.on && c.call.state === 'listening');
   const before = c.audioMs();
-  c.rt.on.onFinal('இப்போ வெளிய இருக்கேன், அப்புறம் கூப்பிடுங்க');
+  c.rt.on.onFinal('இப்போ வெளிய இருக்கேன், அப்புறம் கூப்பிடுங்க'); // "later" (out of the house): call-back, no "take it now"
+  await until(() => c.call.s.phase === 'closing' && c.call.state === 'listening', 12000);
+  assert.ok(!c.session.lines.some(l => /இப்போ போட்டுக்கலாமா/.test(l.text ?? '')), 'no "can you take it now?" to someone outside');
+  const atBye = c.audioMs();
+  c.rt.on.onFinal('இல்ல');
   await until(() => hung > 0);
-  assert.ok(sentAtHangup >= before + 280, 'the goodbye line was fully sent before hanging up');
-  assert.match(c.done(), /end the call/);
+  assert.ok(sentAtHangup >= atBye + 280, 'the goodbye line was fully sent before hanging up');
+  assert.match(c.done(), /calling back later/);
   assert.ok(c.session.effects.some(e => e.kind === 'retry'));
   await sleep(200);
   assert.equal(hung, 1);

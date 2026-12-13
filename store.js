@@ -213,7 +213,7 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
       // per-tablet records (and the simulator's old reports) only have the slot status: every tablet gets it.
       const due = medsFor(p, slot, at).map(m => m.name);
       const meds = Array.isArray(e.meds) && e.meds.length ? e.meds.filter(m => due.includes(m.name)) : due.map(name => ({ name, status: e.status === 'partial' ? 'unclear' : e.status === 'taken' ? 'taken' : e.status }));
-      db.doses.push({ pid, slot, status: e.status, at, meds, ...(e.said?.length && { said: e.said.slice(-4) }), callId });
+      db.doses.push({ pid, slot, status: e.status, at, meds, ...(e.said?.length && { said: e.said.slice(-4) }), ...(e.by === 'family' && { by: 'family' }), callId });
       missed ||= e.status === 'missed';
     }
     else if (e.kind === 'teach') p.teach = e.status;
@@ -258,8 +258,8 @@ export async function recordCall({ pid, type, slot, retry, title, lines, outcome
 
 // Outcomes reported by the browser simulator are untrusted: keep only well-formed effects.
 // An alert texts the family, so its flag and text are checked and capped too.
-const EFFECT_STATUS = { dose: ['taken', 'partial', 'missed', 'unclear'], teach: ['passed', 'partly', 'no answer'] };
-export const MED_STATUS = ['taken', 'helped', 'not_taken', 'missed', 'unclear'];
+const EFFECT_STATUS = { dose: ['taken', 'partial', 'missed', 'unclear', 'double'], teach: ['passed', 'partly', 'no answer'] };
+export const MED_STATUS = ['taken', 'helped', 'not_taken', 'missed', 'unclear', 'double', 'out']; // out: ran out of the tablet
 export function cleanEffects(list) {
   const str = (v, n) => String(v ?? '').trim().slice(0, n);
   return (Array.isArray(list) ? list : []).slice(0, 10).map(e => {
@@ -269,7 +269,7 @@ export function cleanEffects(list) {
         if (!EFFECT_STATUS.dose.includes(e.status)) return null;
         const meds = (Array.isArray(e.meds) ? e.meds : []).slice(0, 12).filter(m => MED_STATUS.includes(m?.status) && str(m?.name, 40)).map(m => ({ name: str(m.name, 40), status: m.status }));
         const said = (Array.isArray(e.said) ? e.said : []).slice(-4).map(t => str(t, 200)).filter(Boolean);
-        return { kind: 'dose', status: e.status, ...(meds.length && { meds }), ...(said.length && { said }) };
+        return { kind: 'dose', status: e.status, ...(meds.length && { meds }), ...(said.length && { said }), ...(e.by === 'family' && { by: 'family' }) };
       }
       case 'lang': return ['ta', 'hi', 'en'].includes(e.lang) ? { kind: 'lang', lang: e.lang } : null;
       case 'retry': return { kind: 'retry', minutes: 30 };
@@ -362,6 +362,7 @@ export function familyView(p, now = Date.now()) {
       slot, time: SLOT_TIME[slot], state, at: d?.at ?? null, nextCallAt: d ? null : job?.at ?? null,
       meds: meds.map(m => ({ name: m.name, strength: m.strength, colour: m.colour || null, shape: m.shape || null, food: m.food, status: d?.meds?.find(x => x.name === m.name)?.status ?? (d ? d.status : null) })),
       said: d?.said ?? [],
+      by: d?.by ?? (d ? 'patient' : null), // 'family': a son or daughter confirmed it on the call
     };
   });
   const week = Array.from({ length: 7 }, (_, i) => {
