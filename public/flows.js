@@ -50,7 +50,11 @@ export function step(s, input) {
   const effect = e => out.effects.push(e);
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
   if (speech?.intent === 'taken' && isQuestionBack(input.text)) speech.intent = 'unknown'; // a question, not a yes: the model answers it
-  if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered'; // the model called a question "taken" on a real call
+  if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered';
+  if (input.type === 'llm' && input.reply) { // the call's language only: a reply in another script is replaced by its English line (or dropped)
+    const wrong = { en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[s.p.lang];
+    if (wrong?.test(input.reply)) { input.reply = s.p.lang === 'en' && input.reply_english && !wrong.test(input.reply_english) ? input.reply_english : ''; input.spoken = false; }
+  } // the model called a question "taken" on a real call
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
   // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
@@ -300,11 +304,13 @@ export function step(s, input) {
   // The patient can change language at any point: by asking for one, or by answering in Tamil or Hindi script.
   // (English words inside Tamil or Hindi speech are normal, so English is taken only when asked for.)
   if (input.type === 'speech' && input.text && !['new', 'lang', 'done'].includes(s.phase)) {
-    const asked = langAsked(input.text), script = langOfReply(input.text), to = asked || (script !== 'en' ? script : '');
+    // The language changes only when the patient asks for one ("speak English", "தமிழ்ல பேசுங்க"), never because
+    // they said a few words in another language. Then it stays until they ask again.
+    const asked = langAsked(input.text), to = asked;
     if (to && to !== s.p.lang) {
-      s.p.lang = to; s.p.langConfirmed = true; effect({ kind: 'lang', lang: to }); add('langSet');
-      if (asked) return reask(); // "speak Tamil": say the last question again in Tamil
-    } else if (asked && asked === s.p.lang && !['closing', 'flagConfirm'].includes(s.phase)) { add('langSet'); return reask(); } // already in it: say it again
+      s.p.lang = to; s.p.langConfirmed = true; s.langSaid = true; effect({ kind: 'lang', lang: to }); add('langSet');
+      s.asked = 0; return reask(); // the full question again, tablet names included, in the new language
+    } else if (asked && asked === s.p.lang && !s.langSaid && !['closing', 'flagConfirm'].includes(s.phase)) { s.langSaid = true; add('langSet'); return reask(); } // already in it: once, then never again
   }
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done

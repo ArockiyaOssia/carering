@@ -257,12 +257,12 @@ export const ALERT_EN = { ...FLAG_EN, missed: 'missed tablets' }; // what the do
 
 const OTHER = ['amma illa', 'ayya illa', 'appa illa', 'avanga illa', 'veliya poi', 'wrong number', 'not at home', 'not here', 'ghar pe nahi', 'ghar par nahi',
   'அம்மா இல்ல', 'ஐயா இல்ல', 'அப்பா இல்ல', 'அவங்க இல்ல', 'வெளியே போயிருக்காங்க', 'வெளிய போயிருக்காங்க', 'घर पर नहीं', 'घर पे नहीं', 'वो नहीं है', 'वह नहीं है'];
-const TAKEN = ['eduthutten', 'eduthuten', 'eduthen', 'saapten', 'saapitten', 'saaptachu', 'saapitaachu', 'pottutten', 'aamaa', 'aama', 'aamam', 'aachu',
+const TAKEN = ['just now', 'took it just now', 'i took', 'i have taken', 'already took', 'eduthutten', 'eduthuten', 'eduthen', 'saapten', 'saapitten', 'saaptachu', 'saapitaachu', 'pottutten', 'aamaa', 'aama', 'aamam', 'aachu',
   'le liya', 'le li', 'kha liya', 'kha li', 'ho gaya', 'haan', 'yes', 'taken', 'took', 'done',
   'எடுத்துட்டேன்', 'எடுத்துட்டே', 'எடுத்தேன்', 'சாப்டேன்', 'சாப்பிட்டேன்', 'சாப்டாச்சு', 'சாப்பிட்டாச்சு', 'போட்டுட்டேன்', 'போட்டேன்', 'ஆமா', 'ஆமாம்', 'ஆச்சு', 'போட்டாச்சு',
   'போட்டுட்டாங்க', 'போட்டாங்க', 'சாப்டாங்க', 'சாப்பிட்டாங்க', 'எடுத்துட்டாங்க', 'குடுத்தேன்', 'குடுத்துட்டேன்', 'gave her', 'gave him', 'she took', 'he took', 'उन्होंने ले ली', 'दे दी',
   'ले लिया', 'ले ली', 'खा लिया', 'खा ली', 'हाँ', 'हां', 'हो गया', 'ले चुका', 'ले चुकी', 'ली है'];
-const NOT_TAKEN = ['innum illa', 'innum illai', 'illa', 'illai', 'illey', 'maranthutten', 'marandhutten', 'not yet', 'not taken', 'no', 'nahi', 'nahin', 'abhi nahi', 'nahi li', 'bhool', 'forgot',
+const NOT_TAKEN = ['नहीं ली', 'नहीं लिया', 'नहीं खाई', 'नहीं खाया', 'अभी नहीं', 'not yet', 'not taken', 'innum illa', 'innum illai', 'illa', 'illai', 'illey', 'maranthutten', 'marandhutten', 'not yet', 'not taken', 'no', 'nahi', 'nahin', 'abhi nahi', 'nahi li', 'bhool', 'forgot',
   'இன்னும் இல்ல', 'இல்ல', 'இல்லை', 'மறந்துட்டேன்', 'சாப்பிடல', 'சாப்டல', 'எடுக்கல',
   'अभी नहीं', 'नहीं ली', 'नहीं', 'नही', 'भूल'];
 
@@ -297,11 +297,11 @@ const SIGNALS = {
   notFound: ['கிடைக்கல', 'கிடைக்கலை', 'காணோம்', 'காணல', 'இல்லையே', "can't find", 'cannot find', "couldn't find", 'not there', 'not finding', 'मिल नहीं', 'नहीं मिल', 'नहीं मिली', 'kidaikala', 'kaanom'],
   // "Which tablet do I take now?": answered from the prescription by rule, never by the model (it once left a tablet out).
   which: ['என்ன மாத்திரை போடணும்', 'என்ன மாத்', 'என்ன போடணும்', 'அதை மட்டும் சொல்லு', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
-    'which tablet', 'what tablet', 'which one', 'what should i take', 'what do i take', 'tell me which', 'क्या लेना है', 'कौन सी लूं', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
+    'which tablet', 'what tablet', 'which one', 'what should i take', 'what do i take', 'tell me which', 'tablet names', 'those names', 'the names', 'tell me the names', 'list the tablets', 'list of tablets', 'which tablets', 'what tablets', 'need to take', 'have to take', 'which ones', 'tell me the tablets', 'என்ன tablet', 'எந்த tablet', 'tablet பேர்', 'कौन सी tablet', 'tablets के नाम', 'क्या लेना है', 'कौन सी लूं', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
   // "Can you hear me?": say yes first.
   // The phone's voicemail or the network's recorded message answered, not a person (a real call hit voicemail).
   voicemail: ['voice mail', 'voicemail', 'record your message', 'at the tone', 'after the tone', 'after the beep', 'leave a message', 'leave your message', 'not reachable', 'switched off', 'please try later', 'please try again later', 'the number you have dialled', 'the number you have dialed', 'the subscriber', 'you are trying to reach', 'you have reached', 'not available right now', 'unable to take your call', 'cannot take your call', 'நீங்கள் தொடர்பு கொள்ள முயற்சிக்கும்', 'आप जिनसे संपर्क', 'आप जिस व्यक्ति', 'currently busy', 'நீங்கள் அழைக்கும்', 'நீங்கள் டயல் செய்த', 'தொடர்பு கொள்ள முடியவில்லை', 'ஸ்விட்ச் ஆஃப்', 'आप जिस नंबर', 'जिस नंबर पर', 'स्विच ऑफ', 'कृपया थोड़ी देर बाद'],
-  timeNow: ['டைம் என்ன', 'டைம் எவ்வளவு', 'மணி என்ன', 'மணி எத்தனை', 'எத்தனை மணி', 'what time is it', "what's the time", 'what is the time', 'कितने बजे', 'टाइम क्या', 'time kya', 'mani enna', 'time enna'],
+  timeNow: ['டைம் என்ன', 'டைம் எவ்வளவு', 'மணி என்ன', 'மணி எத்தனை', 'எத்தனை மணி', 'what time is it', "what's the time", 'what is the time', 'कितने बजे', 'टाइम क्या', 'time क्या', 'समय क्या', 'time kya', 'mani enna', 'time enna'],
   hear: ['கேக்குதா', 'கேட்குதா', 'கேக்கறீங்களா', 'can you hear', 'are you there', 'hello hello', 'सुनाई दे रहा', 'सुन रहे', 'sunai de raha', 'kekkutha'],
   // "I'm going to take it now": wait on the line.
   goingTo: ['போட போறேன்', 'போடப்போறேன்', 'இப்போ போடறேன்', 'இப்போ போடுறேன்', 'எடுக்கப்போறேன்', 'going to take', 'taking it now', "i'll take it now", 'will take now', 'अभी लेता', 'अभी लेती', 'ले रहा हूँ', 'ले रही हूँ'],
@@ -518,7 +518,7 @@ const TPL = {
   doseLater: c => [`சரி ${honour(c.p)}, half an hour கழிச்சு call பண்றேன்.`, 'ठीक है जी, half an hour बाद फिर call करूँगी।', "Okay, I'll call you again in half an hour."],
   noise: () => ['கொஞ்சம் noise-ஆ இருக்கு, திரும்ப சொல்லுங்க.', 'आवाज़ साफ़ नहीं आई, फिर से बोलिए।', "It's a bit noisy, please say that again."],
   keypad: c => [`${honour(c.p)}, tablet போட்டீங்களா? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'जी, दवाई ले ली? बस हाँ या ना बोलिए।', 'Have you taken them? Just say yes or no.'],
-  yesNo: c => [`${honour(c.p)}, tablet போட்டீங்களா? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'जी, दवाई ले ली? बस हाँ या ना बोलिए।', 'Have you taken them? Just say yes or no.'],
+  yesNo: c => [`Sorry ${honour(c.p)}, சரியா கேக்கல. ${looks('ta', c.meds)} எடுத்துக்கிட்டீங்களா?`, `माफ़ कीजिए जी, ठीक से सुनाई नहीं दिया। ${looks('hi', c.meds)} ले लीं?`, `Sorry, I didn't catch that. Have you taken the ${looks('en', c.meds)}?`],
   silence: c => [`${honour(c.p)}, கேக்குதா?`, 'जी, आवाज़ आ रही है?', 'Can you hear me?'],
   otherPerson: c => [`பரவாயில்ல. ${c.p.name} ${honour(c.p)} கிட்ட doctor clinic-ல இருந்து call பண்ணாங்கன்னு சொல்லுங்க. half an hour கழிச்சு call பண்றேன்.`, `कोई बात नहीं। ${c.p.name} जी को बताइए कि डॉक्टर के क्लिनिक से फ़ोन आया था। आधे घंटे बाद फिर करूँगी।`, `No problem. Please tell ${c.p.name} the doctor's clinic called. I'll call back in 30 minutes.`],
   flagConfirm: c => [TA_FLAG[c.flag], HI_FLAG[c.flag], EN_FLAG[c.flag]],

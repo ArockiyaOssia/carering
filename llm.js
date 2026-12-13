@@ -93,7 +93,7 @@ const CODEMIX = {
     avoid: 'सेवन, भोजनोपरांत, प्रातःकाल, कृपया, औषधि, श्वेत, आपका स्वागत है',
   },
 };
-const spokenStyle = lang => (lang === 'English' ? 'simple spoken Indian English, short common words'
+const spokenStyle = lang => (lang === 'English' ? 'simple spoken Indian English, short common words. The patient chose English: every word in English, never Tamil or Hindi, even if earlier lines were Tamil. Always say tablet names with their colour ("the white Glycomet")'
   : `everyday code-mixed ${lang}, exactly how people in India talk on the phone, never textbook or news-reader ${lang}. ${lang} words in ${lang} script; everyday English words in English letters (${CODEMIX[lang].words}). Talk like these: ${CODEMIX[lang].good.map(x => `"${x}"`).join(' ')} Never like these: ${CODEMIX[lang].bad.map(x => `"${x}"`).join(' ')} Never use: ${CODEMIX[lang].avoid}.`);
 
 
@@ -294,7 +294,7 @@ ${planForCall(plan)}
 
 ${whenForCall(patient, plan)}
 ${notesForCall(patient.vars, patient)}${patient.hearingMode ? '\nHEARING: the patient is hard of hearing. Very short sentences, one idea each, the key word (the colour, the time) said twice.\n' : ''}
-LANGUAGE: Reply in ${spokenStyle(lang)}. If the patient clearly switches language, reply in the language they used. Never write Tamil or Hindi words in English letters. Address them as ${honour}.
+LANGUAGE: Reply in ${spokenStyle(lang)}. Stay in ${lang} for the whole call, even if the patient mixes in words of another language; the call changes language only when they ask for it, and the system does that. Never write Tamil or Hindi words in English letters. Address them as ${honour}.
 
 HOW YOU TALK: like a kind nurse from their own town, in a real conversation, never like a recording.
 - First answer exactly what they just said or asked, the way a person would, using their words ("can you hear me?" -> "ஆமா சார், நல்லா கேக்குது"; "is this for morning or night?" -> "இது morning tablets-க்கு சார்"; "which one is yellow?" -> describe it). If they ask something, the answer comes first, always. Never ignore it, never answer a different question.
