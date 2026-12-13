@@ -141,6 +141,7 @@ setInterval(async () => {
   for (const j of dueJobs()) {
     if (courseOver(j)) { j.status = 'done'; j.error = 'course finished'; save(); continue; }
     if (patient(j.pid)?.optedOut) { j.status = 'done'; j.error = 'patient asked not to be called'; save(); continue; } // booked before the tablets ran out
+    if (j.type === 'dose' && (patient(j.pid)?.pausedUntil ?? 0) > j.at) { j.status = 'done'; j.error = 'calls paused'; save(); continue; } // booked before the pause
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
     j.status = 'calling'; save();
     const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id, j.answer);

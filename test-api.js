@@ -123,6 +123,22 @@ const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
 [st, out] = await api(`/api/patients/${saroja.id}/care`, { pausedUntil: until });
 assert.ok(store.db.jobs.filter(j => j.pid === saroja.id && j.type === 'dose' && j.status === 'pending' && !j.retry).every(j => j.at >= Date.parse(until)), 'no call during the pause');
 assert.equal((await api('/api/patients/1111111111/care', {}))[0], 404);
+// A pause also clears a call-back and a call waiting as "due" inside it; one after the pause stays.
+const pid = saroja.id, now = Date.now();
+store.db.jobs.push({ id: 'r1', pid, type: 'dose', slot: 'morning', retry: true, at: now + 3600_000, status: 'pending' }, { id: 'd1', pid, type: 'dose', slot: 'night', retry: false, at: now - 1000, status: 'due' }, { id: 'r2', pid, type: 'dose', slot: 'night', retry: true, at: Date.parse(until) + 3600_000, status: 'pending' });
+await api(`/api/patients/${pid}/care`, { pausedUntil: until });
+assert.deepEqual(['r1', 'd1', 'r2'].filter(x => store.db.jobs.some(j => j.id === x)), ['r2'], 'nothing rings during the pause');
+// Turning calls off and on again keeps the consent record (the doctor's tick, "no family updates").
+const before = structuredClone(store.patient(pid).consent);
+await api(`/api/patients/${pid}/calls`, { enabled: false });
+await api(`/api/patients/${pid}/calls`, { enabled: true });
+const after = store.patient(pid).consent;
+assert.ok(after.visit?.at === before.visit.at && after.limits.includes('no_family_updates') && after.voice === before.voice && after.callsOn?.by, JSON.stringify(after));
+// A re-saved prescription keeps what the patient said on a call.
+store.patient(pid).consent.voice = 'confirmed';
+await api('/api/prescriptions', rx());
+assert.equal(store.patient(pid).consent.voice, 'confirmed');
+assert.ok(store.patient(pid).callTimes?.morning === '07:30' && store.patient(pid).pausedUntil === Date.parse(until), 'own call times and the pause survive a renewed prescription');
 
 const { startCall, step } = await import('./public/flows.js');
 const c7 = startCall({ type: 'dose', p: { ...store.patient(saroja.id), langConfirmed: true }, slot: 'morning' }); step(c7, { type: 'start' });

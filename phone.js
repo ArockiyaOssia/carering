@@ -215,10 +215,10 @@ export async function webhook(route, id, url, raw, headers) {
     if (!plivoSignatureOk(full, params, nonce, sig) && !plivoSignatureOk(full, decodeForm(raw, false), nonce, sig)) return [403, 'text/plain', 'bad signature'];
     session.callUuid ??= params.CallUUID;
   } else if (!signatureOk(full, params, headers['x-twilio-signature']) && !signatureOk(full, decodeForm(raw, false), headers['x-twilio-signature'])) {
-    // shortcut: the trial's first voice request can fail the signature check; the unguessable per-call
-    // id plus our AccountSid still gate it. Remove once a paid account validates cleanly.
-    if (params.AccountSid !== env().sid) return [403, 'text/plain', 'bad signature'];
-    console.warn(`twilio ${route}: signature mismatch, accepted on call id + AccountSid (params: ${Object.keys(params).sort().join(',')})`);
+    // A request that does not verify is refused. (It used to pass when its AccountSid matched, but the
+    // AccountSid is not a secret: anyone who saw a call's URL could have forged its answers.)
+    console.warn(`twilio ${route}: bad signature, refused`);
+    return [403, 'text/plain', 'bad signature'];
   }
   const { s } = session;
   const type = session.via === 'plivo' ? 'application/xml; charset=utf-8' : 'text/xml';

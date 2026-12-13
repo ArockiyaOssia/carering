@@ -187,7 +187,8 @@ export async function savePrescription(p) {
   // familyToken: the private link for the family dashboard. It survives a re-saved prescription, so a link
   // already sent to a son abroad keeps working.
   const { pid: _ignored, ...fields } = p;
-  const record = { ...fields, id: pid, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken(), ...(existing?.optedOut && { optedOut: existing.optedOut }), ...(existing?.vars && { vars: existing.vars }) };
+  const record = { ...fields, id: pid, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken(), ...(existing?.optedOut && { optedOut: existing.optedOut }), ...(existing?.vars && { vars: existing.vars }), ...(existing?.callTimes && { callTimes: existing.callTimes }), ...(existing?.pausedUntil > Date.now() && { pausedUntil: existing.pausedUntil }) }; // care settings survive a renewed prescription
+  if (existing?.consent?.voice && existing.consent.voice !== 'pending') record.consent = { ...record.consent, voice: existing.consent.voice }; // what the patient said on a call stands
   record.plan.medicines.forEach((m, i) => { m.id ||= `m${i + 1}`; });
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
@@ -466,7 +467,8 @@ export async function sendFamilyLink(p, url) {
 
 // The clinic turns calls back on (the patient agreed again, in person or on the phone).
 export function setCalls(p, enabled, by = 'clinic') {
-  if (enabled) { delete p.optedOut; p.consent = { at: Date.now(), by }; activeSlots(p).forEach(slot => scheduleDose(p.id, slot)); }
+  // Turning calls back on records who did it; the consent record (the doctor's tick, the spoken consent, "no family updates") stays.
+  if (enabled) { delete p.optedOut; p.consent = { ...(p.consent ?? {}), callsOn: { at: Date.now(), by } }; activeSlots(p).forEach(slot => scheduleDose(p.id, slot)); }
   else { p.optedOut = { at: Date.now(), how: `turned off by ${by}` }; for (const j of db.jobs) if (j.pid === p.id && ['pending', 'due'].includes(j.status)) { j.status = 'done'; j.error = 'calls turned off'; } }
   save();
   return { optedOut: Boolean(p.optedOut) };
@@ -531,8 +533,9 @@ export function setCare(p, b = {}) {
   }
   if ('hearingMode' in b) p.hearingMode = Boolean(b.hearingMode);
   if ('pausedUntil' in b) { const t = Date.parse(b.pausedUntil); if (Number.isFinite(t) && t > Date.now()) p.pausedUntil = t; else delete p.pausedUntil; }
-  // Re-book the pending dose calls at the new times (and after any pause).
-  db.jobs = db.jobs.filter(j => !(j.pid === p.id && j.type === 'dose' && !j.retry && j.status === 'pending'));
+  // Re-book the dose calls at the new times (and after any pause). A call-back inside the pause goes too;
+  // one after it stays. "due" is a call waiting for the browser simulation (no phone keys).
+  db.jobs = db.jobs.filter(j => !(j.pid === p.id && j.type === 'dose' && ['pending', 'due'].includes(j.status) && (!j.retry || (p.pausedUntil && j.at < p.pausedUntil))));
   if (!p.optedOut) activeSlots(p).forEach(slot => scheduleDose(p.id, slot));
   save();
   return { callTimes: p.callTimes ?? {}, hearingMode: Boolean(p.hearingMode), pausedUntil: p.pausedUntil ?? null };
