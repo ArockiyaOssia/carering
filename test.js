@@ -104,8 +104,12 @@ assert.equal(call.phase, 'dose');
 assert.match(run(dose(), [sp('thalai suthuthu')]).end, /RED FLAG/);
 assert.deepEqual(slim(run(dose({ retry: true }), [sp('innum illa'), sp('illa')]).effects), [{ kind: 'dose', status: 'missed' }]); // a call-back offers help once, then a "no" is a miss
 
-// Explain call: language first, then one tablet at a time, then doubts.
-call = startCall({ type: 'explain', p: saroja });
+// Explain call with the language chosen in the form: it starts in it, no "which language?".
+call = startCall({ type: 'explain', p: { ...saroja, langConfirmed: true } });
+out = step(call, { type: 'start' });
+assert.ok(out.say[0].lang === 'ta' && /^Hello Saroja மேடம்/.test(out.say[0].text) && !out.say.some(l => /Tamil, Hindi, English/.test(l.text)) && call.phase === 'med', out.say.map(l => l.text).join(' / '));
+// No language chosen in the form (askLang): language first, then one tablet at a time, then doubts.
+call = startCall({ type: 'explain', p: { ...saroja, askLang: true } });
 out = step(call, { type: 'start' });
 assert.deepEqual(out.say.map(l => l.lang), ['ta']); // opens in the doctor's chosen language (an English opening confused a Tamil-only patient) and asks
 assert.ok(/Tamil, Hindi, English/.test(out.say[0].text) && out.listen.sttLang === 'auto');
@@ -301,7 +305,7 @@ assert.ok(!store.summaryDue());
   o = step(c, sp('ரெண்டும் வெள்ளையா தான் இருக்கு, மஞ்சள் இல்லையே'));
   assert.ok([...o.effects, ...(c.pending?.effects ?? [])].some(e => e.kind === 'ticket' && /cannot find Telma/.test(e.question)));
   // Explain call: opens in the doctor's language; "speak Tamil" in Tamil repeats the question instead of "இல்ல மேடம்".
-  c = startCall({ type: 'explain', p: saroja }); o = step(c, { type: 'start' });
+  c = startCall({ type: 'explain', p: { ...saroja, askLang: true } }); o = step(c, { type: 'start' });
   assert.equal(o.say[0].lang, 'ta');
   step(c, sp('தமிழ்'));
   o = step(c, sp('தமிழ்ல பேசுங்க'));

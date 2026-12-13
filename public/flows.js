@@ -367,7 +367,8 @@ export function step(s, input) {
   if (s.phase === 'new') {
     // The doctor's own recorded voice first: patients trust a voice they know and stay on the line.
     if (s.type === 'explain' && s.intro) out.say.push({ audio: 'intro', en: `${s.p.doctor}'s recorded message` });
-    if (s.type === 'explain' && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
+    // The language the doctor chose in the form starts the call; only when none was chosen does it ask.
+    if (s.type === 'explain' && s.p.askLang && !s.p.langConfirmed) { s.phase = 'lang'; return reask(); }
     if (s.type === 'explain') { add('greet'); add('intro'); return explainMed(); }
     if (s.type === 'answer') { // the doctor's answer to an earlier doubt, then "any other doubt?"
       add('greet'); add(s.answer.report ? 'reportSays' : 'doctorSays');

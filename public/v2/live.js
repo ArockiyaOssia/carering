@@ -156,7 +156,7 @@ const ROUTES = [
   ['POST', /^\/prescriptions$/, async (m, b) => {
     const phone = b.phone.replace(/\D/g, '').slice(-10);
     const r = await call('/api/prescriptions', { method: 'POST', body: rxBody({
-      name: b.name, age: b.age, phone, lang: CODE[b.language] ?? 'ta', gender: b.gender === 'M' ? 'M' : 'F',
+      name: b.name, age: b.age, phone, lang: CODE[b.language] ?? (['ta', 'hi', 'en'].includes(b.lang) ? b.lang : 'ask'), // no language chosen: the first call asks gender: b.gender === 'M' ? 'M' : 'F',
       guardians: b.guardians.map(g => ({ name: g.name, relation: g.relation, phone: g.phone.startsWith('+91') ? g.phone.slice(3) : g.phone, channel: g.channel, email: g.email, timeZone: g.timeZone })),
       consent: { visit: Boolean(b.consent?.visit), limits: [] }, hearingMode: Boolean(b.hearingMode), diagnosis: b.diagnosis, advice: b.advice, followUp: b.followUp,
     }, b.medicines.map(medIn), String(b.warnings ?? '').split(/[,;]/).map(w => w.trim()).filter(Boolean), { transcript: b.transcript ?? '' }) });

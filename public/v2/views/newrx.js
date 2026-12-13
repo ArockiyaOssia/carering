@@ -3,6 +3,7 @@
 import { api, can } from '../api.js';
 import { parsePrescription, spokenDigits, FORMULARY, colourFor, shapeFor, skeleton } from '../../core.js';
 import { esc, icon, pill, cap, COLOURS, SHAPES, time, day, toast, fail } from '../ui.js';
+import { Mic } from '../../voice-io.js';
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const SAMPLE = 'Saroja, 68, female, Tamil, phone 98765 12340. Glycomet 500 BD after food, Telma 40 OD morning, Atorva 10 HS, Dolo 650 SOS, three months. Son Ravi. Warn giddiness, leg swelling.';
@@ -42,7 +43,7 @@ export async function render(el) {
         <label class="field s2">Name<input class="input" data-p="name" autocomplete="off"></label>
         <label class="field">Age<input class="input" data-p="age" type="number" min="0" max="120"></label>
         <label class="field">Sex<select class="select" data-p="gender"><option value="F">Female</option><option value="M">Male</option><option value="O">Other</option></select></label>
-        <label class="field">Calls in<select class="select" data-p="language"><option value="">Choose</option><option>Tamil</option><option>Hindi</option><option>English</option></select></label>
+        <label class="field">Calls in<select class="select" data-p="language"><option value="">Ask on the first call</option><option>Tamil</option><option>Hindi</option><option>English</option></select></label>
         <label class="field">Mobile<input class="input" data-p="phone" inputmode="numeric" maxlength="10" placeholder="10 digits"></label>
         <div class="s6" id="lookup"></div>
         <label class="check s6"><input type="checkbox" data-p="hearingMode"> Hearing-friendly calls: slower, louder, shorter sentences, keys offered from the start</label>
@@ -184,7 +185,6 @@ export async function render(el) {
     const need = [];
     if (!s.p.name.trim()) need.push('patient name');
     if (!(Number(s.p.age) > 0)) need.push('age');
-    if (!s.p.language) need.push('call language');
     if (!/^[6-9]\d{9}$/.test(s.p.phone)) need.push('a 10-digit mobile');
     if (!s.meds.length) need.push('at least one medicine');
     s.meds.forEach(m => {
@@ -275,6 +275,16 @@ export async function render(el) {
     if (asking === me) asking = null;
     setTimeout(() => { ask.hidden = true; }, 1500);
   }
+  // While the doctor speaks, the browser shows a live draft; the audio is also recorded, and when they stop the
+  // server writes it down exactly (Deepgram Nova-3 Medical, medicine names as hints). The draft stays if that fails.
+  let recMic = null;
+  const exactText = async wav => {
+    try {
+      const r = await fetch('/api/stt?lang=en&ctx=rx', { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav, credentials: 'same-origin' });
+      return r.ok ? String((await r.json()).transcript ?? '').trim() : '';
+    } catch { return ''; }
+  };
+  const startRecording = () => { const m = new Mic(); m.start().then(() => { if (rec) recMic = { m, stop: m.record() }; else m.close(); }).catch(() => {}); };
   // Click: start. Click again: stop, read the dictation, ask out loud for what is missing. Chrome ends a
   // recognition on its own after a pause: it is restarted, so a doctor who stops to think is not cut off.
   $('#mic').addEventListener('click', () => {
@@ -300,8 +310,13 @@ export async function render(el) {
         const stoppedByDoctor = r.userStopped || session.userStopped;
         if (alive && !stoppedByDoctor && !['not-allowed', 'service-not-allowed', 'audio-capture', 'aborted'].includes(failed) && session.restarts++ < 20) { failed = ''; rec = begin(); return; } // a pause: keep listening (never after the screen is left)
         rec = null; b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Start speaking');
-        $('#dict').value = `${base} ${finalText}`.replace(/\s+/g, ' ').trim();
-        if (finalText.trim() && alive) read($('#dict').value).then(() => { if (alive) askMissing(); }); // ask once the cards are made
+        const draft = `${base} ${finalText}`.replace(/\s+/g, ' ').trim(), rm = recMic; recMic = null;
+        $('#dict').value = draft;
+        const done = text => { $('#dict').value = text; if (text !== base && alive) read(text).then(() => { if (alive) askMissing(); }); }; // ask once the cards are made
+        if (!rm) { if (finalText.trim()) done(draft); return; }
+        const wav = rm.stop(); rm.m.close();
+        const ask = $('#ask'); ask.hidden = false; ask.innerHTML = `${icon('mic')} Writing it down exactly…`;
+        exactText(wav).then(t => { ask.hidden = true; if (alive) done(t ? `${base} ${t}`.replace(/\s+/g, ' ').trim() : draft); });
       };
       r.start();
       return r;
@@ -309,6 +324,7 @@ export async function render(el) {
     session.restarts = 0;
     b.setAttribute('aria-pressed', 'true'); b.setAttribute('aria-label', 'Stop speaking');
     rec = begin();
+    startRecording();
   });
 
   // ---------- events ----------
@@ -398,5 +414,5 @@ export async function render(el) {
     $('#readNote').textContent = `Editing ${p.name}'s prescription. Speak the change, or edit the cards.`;
     drawMeds(); drawGuardians(); lookup(); update();
   }).catch(fail);
-  return () => { alive = false; rec?.abort?.(); if ('speechSynthesis' in window) speechSynthesis.cancel(); };
+  return () => { alive = false; try { recMic?.m.close(); } catch {} rec?.abort?.(); if ('speechSynthesis' in window) speechSynthesis.cancel(); };
 }

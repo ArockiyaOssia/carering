@@ -190,6 +190,7 @@ export async function savePrescription(p) {
   const record = { ...fields, id: pid, teach: 'pending', savedAt: Date.now(), familyToken: existing?.familyToken ?? newToken(), ...(existing?.optedOut && { optedOut: existing.optedOut }), ...(existing?.vars && { vars: existing.vars }), ...(existing?.callTimes && { callTimes: existing.callTimes }), ...(existing?.pausedUntil > Date.now() && { pausedUntil: existing.pausedUntil }) }; // care settings survive a renewed prescription
   if (existing?.consent?.voice && existing.consent.voice !== 'pending') record.consent = { ...record.consent, voice: existing.consent.voice }; // what the patient said on a call stands
   record.plan.medicines.forEach((m, i) => { m.id ||= `m${i + 1}`; });
+  if (record.askLang && existing?.langConfirmed) Object.assign(record, { lang: existing.lang, langConfirmed: true, askLang: false }); // the patient already chose on a call
   db.patients = [record, ...db.patients.filter(x => x.id !== record.id)];
   db.jobs = db.jobs.filter(j => j.pid !== record.id || j.status !== 'pending'); // a new prescription replaces old calls
   const sms = await toFamily(record,
