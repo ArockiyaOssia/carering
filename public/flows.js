@@ -42,6 +42,14 @@ function goalFor(s) {
   return 'You asked whether the patient has any doubt about the tablets. Use intent "no_more_questions" if they have none. A question the plan does not answer (skipping, stopping or changing a tablet, side effects, diet, other medicines) is "ask_doctor": never answer it yourself, say you will ask the doctor.';
 }
 
+// A model reply that names another time's tablet as if it were due now (a real call: "the pink Atorva is still
+// pending" on a morning call). Saying it is for another time ("night", "not now") is fine.
+export function offTimeMention(s, text) {
+  if (s?.type !== 'dose' || !text) return false;
+  const named = medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]);
+  return named.some(m => !s.meds.includes(m)) && !/night|afternoon|morning-க்கு இல்ல|not now|later|இப்போ வேண்டாம்|வேண்டாம்|नहीं|रात|दोपहर|நைட்|மதியம்/i.test(text);
+}
+
 export function step(s, input) {
   const out = { say: [], listen: null, end: null, effects: [], llm: null };
   const add = (key, ctx, lang) => { const l = lineFor(s, key, ctx, lang); out.say.push(l); s.history.push({ who: 'agent', text: l.text }); };
@@ -52,6 +60,7 @@ export function step(s, input) {
   if (speech?.intent === 'taken' && isQuestionBack(input.text)) speech.intent = 'unknown'; // a question, not a yes: the model answers it
   if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered';
   if (input.type === 'llm' && ['not_taken', 'taken'].includes(input.intent) && /did ?n.?o?t catch|didn.?t catch|not clear|say (it )?again|சரியா கேக்கல|கேக்கல|புரியல|समझ नहीं|सुनाई नहीं/i.test(`${input.reply ?? ''} ${input.reply_english ?? ''}`)) input.intent = 'unclear'; // the model said it did not understand: no decision from that turn
+  if (input.type === 'llm' && input.reply && offTimeMention(s, input.reply)) { input.reply = ''; input.spoken = false; add('nowTabletsShort', { meds: s.missing?.length ? s.missing : s.meds }); if (input.intent === 'not_taken' && !(input.missing ?? []).length) input.missing = s.meds.map(m => m.name); } // never a tablet that is not due now
   if (input.type === 'llm' && input.reply) { // the call's language only: a reply in another script is replaced by its English line (or dropped)
     const wrong = { en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[s.p.lang];
     if (wrong?.test(input.reply)) { input.reply = s.p.lang === 'en' && input.reply_english && !wrong.test(input.reply_english) ? input.reply_english : ''; input.spoken = false; }

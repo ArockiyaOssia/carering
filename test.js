@@ -389,6 +389,10 @@ assert.ok(!store.summaryDue());
   assert.ok(/Glycomet.*Telma/.test(q.say[0].text) && q.say[0].lang === 'en');
   q = step(en, { type: 'llm', intent: 'answered', reply: 'சார், white round ஒண்ணும் இருக்கு சார்.', reply_english: 'The white round one.' });
   assert.ok(q.say.every(l => !/[\u0B80-\u0BFF]/.test(l.text)), 'no Tamil in an English call');
+  // The 15:28 call: the model named the night tablet (Atorva) on a morning call; it is never said.
+  const ot = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(ot, { type: 'start' });
+  q = step(ot, { type: 'llm', intent: 'not_taken', reply: 'The pink Atorva is still pending. Please take it now.' });
+  assert.ok(!q.say.some(l => /Atorva/.test(l.text)) && q.say.some(l => /Glycomet|Telma/.test(l.text)), q.say.map(l => l.text).join(' / '));
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
