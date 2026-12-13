@@ -136,7 +136,7 @@ assert.ok(call.p.lang === 'ta' && out.say[0].text.includes('தமிழ்') &&
 call = startCall({ type: 'dose', p: { ...saroja, lang: 'en' }, slot: 'morning' });
 { const o = step(call, { type: 'start' }); assert.ok(/^Hello Saroja, this is .*clinic\. I'm calling about your morning tablets\.$/.test(o.say[0].text) && /^Have you taken the /.test(o.say[1].text), o.say.map(l => l.text).join(' / ')); } // hello and why first
 out = settle(call, step(call, sp('எடுத்துட்டேன்'))); // "anything else?" passes with a silence, then the goodbye
-assert.ok(call.p.lang === 'ta' && out.end === 'taken' && out.say.at(-1).lang === 'ta');
+assert.ok(call.p.lang === 'en' && out.end === 'taken' && out.say.at(-1).lang === 'en', 'Tamil words do not switch an English call: only asking for a language does');
 const { langChoice } = await import('./public/core.js');
 assert.deepEqual(['யாரு?', 'कौन?', 'Who is this?', 'hello', 'இங்கிலீஷ்ல பேசுங்க', 'இந்தியா', "I didn't say Tamil. I said Hindi", 'Hindi illa, Tamil la pesunga', 'உம்.', 'हम्म'].map(t => langChoice(t)), ['ta', 'hi', 'en', '', 'en', 'ta', 'hi', 'ta', '', '']);
 call = startCall({ type: 'dose', p: { ...saroja, lang: 'en' }, slot: 'morning' });
@@ -357,6 +357,7 @@ assert.ok(!store.summaryDue());
   q = step(vm, sp('போடுறதுக்கு voice mail.'));
   assert.ok(/voicemail/.test(q.end) && q.effects.some(e => e.kind === 'retry') && !q.say.length);
   q = step(startCall({ type: 'dose', p: jeeva, slot: 'morning' }), sp('At the tone, please record your message.'));
+  { const v = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(v, { type: 'start' }); step(v, sp('ம்.')); assert.ok(/voicemail/.test(step(v, sp('The person you are trying to reach is not available.')).end), 'the 14:56 call'); }
   assert.ok(/voicemail/.test(q.end));
   // The 14:45 real call: a question back and "I never said I took it" are never "taken"; a tablet's look is checked.
   const lc = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(lc, { type: 'start' });
@@ -375,6 +376,15 @@ assert.ok(!store.summaryDue());
   q = step(sy, sp('white tablet சாப்பிட்டு தலை சுத்துற மாதிரி இருக்கு'));
   assert.ok(!q.say.some(l => /அது சரி தான்/.test(l.text)), 'a symptom goes to the danger check or the model');
   assert.notEqual((await import('./public/core.js')).classify('ரெண்டும் போட்டுட்டேன், உங்ககிட்ட சொல்லலாம்னு இருந்தேன்').intent, 'not_taken');
+  // The 14:59 call: English stays English, the tablet names when asked, "Okay, I'll speak English" once.
+  const en = startCall({ type: 'dose', p: jeeva, slot: 'morning', retry: true }); step(en, { type: 'start' });
+  step(en, sp('Can you switch to English?'));
+  q = step(en, sp('Speak in English. In English.'));
+  assert.ok(!q.say.some(l => /I'll speak English/.test(l.text)), 'said once');
+  q = step(en, sp('Tell me the names of the tablets I need to take'));
+  assert.ok(/Glycomet.*Telma/.test(q.say[0].text) && q.say[0].lang === 'en');
+  q = step(en, { type: 'llm', intent: 'answered', reply: 'சார், white round ஒண்ணும் இருக்கு சார்.', reply_english: 'The white round one.' });
+  assert.ok(q.say.every(l => !/[\u0B80-\u0BFF]/.test(l.text)), 'no Tamil in an English call');
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });

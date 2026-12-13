@@ -239,15 +239,19 @@ export async function render(el) {
     if (!('speechSynthesis' in window)) return res();
     const u = new SpeechSynthesisUtterance(text); u.lang = 'en-IN'; u.rate = 1; u.onend = u.onerror = res; speechSynthesis.speak(u);
   });
+  // One recognizer at a time: the questions' listener is cancelled when the doctor clicks the mic again.
+  let asking = null; // { cancel } while askMissing runs
   const listenOnce = () => new Promise(res => {
     if (!SR) return res('');
     const r = new SR(); r.lang = 'en-IN'; let got = '';
     r.onresult = e => { got = e.results[0][0].transcript; }; r.onend = () => res(got); r.onerror = () => res('');
+    if (asking) asking.r = r;
     r.start(); setTimeout(() => { try { r.stop(); } catch { /* ended */ } }, 8000);
   });
   async function askMissing() {
-    const ask = $('#ask');
-    for (let round = 0; round < 4 && alive; round++) {
+    const ask = $('#ask'), me = { cancelled: false, r: null, cancel() { this.cancelled = true; try { speechSynthesis.cancel(); } catch {} try { this.r?.abort(); } catch {} } };
+    asking = me;
+    for (let round = 0; round < 4 && alive && !me.cancelled; round++) {
       let q, apply;
       if (!/^[6-9]\d{9}$/.test(s.p.phone)) { q = 'What is the patient\'s mobile number?'; apply = a => { const d = spokenDigits(a).replace(/\D/g, '').slice(-10); if (d) setField('phone', d); }; }
       else if (!s.p.language) { q = 'Should the calls be in Tamil, Hindi or English?'; apply = a => { const l = /hindi/i.test(a) ? 'Hindi' : /english/i.test(a) ? 'English' : /tamil/i.test(a) ? 'Tamil' : ''; if (l) setField('language', l); }; }
@@ -262,28 +266,49 @@ export async function render(el) {
       }
       ask.hidden = false; ask.innerHTML = `${icon('speaker')} ${esc(q)}`;
       await say(q);
+      if (me.cancelled || !alive) break;
       const a = await listenOnce();
-      if (!a || !alive) break;
+      if (!a || !alive || me.cancelled) break;
       ask.innerHTML = `${icon('mic')} “${esc(a)}”`;
       apply(a); lookup(); update();
     }
+    if (asking === me) asking = null;
     setTimeout(() => { ask.hidden = true; }, 1500);
   }
+  // Click: start. Click again: stop, read the dictation, ask out loud for what is missing. Chrome ends a
+  // recognition on its own after a pause: it is restarted, so a doctor who stops to think is not cut off.
   $('#mic').addEventListener('click', () => {
     const b = $('#mic');
-    if (rec) { rec.stop(); return; }
-    rec = new SR(); rec.lang = 'en-IN'; rec.continuous = true; rec.interimResults = true;
+    if (rec) { rec.userStopped = true; try { rec.stop(); } catch { /* ended */ } return; }
+    asking?.cancel(); // talking over the questions: stop them, the doctor dictates
     const base = $('#dict').value.trim();
-    let finalText = '';
-    rec.onresult = e => {
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) e.results[i].isFinal ? (finalText += ` ${e.results[i][0].transcript}`) : (interim += e.results[i][0].transcript);
-      $('#dict').value = `${base} ${finalText} ${interim}`.trim();
+    let finalText = '', failed = '';
+    const session = { userStopped: false };
+    const begin = () => {
+      const r = new SR(); r.lang = 'en-IN'; r.continuous = true; r.interimResults = true;
+      Object.assign(r, { userStopped: false });
+      r.onresult = e => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) e.results[i].isFinal ? (finalText += ` ${e.results[i][0].transcript}`) : (interim += e.results[i][0].transcript);
+        $('#dict').value = `${base} ${finalText} ${interim}`.replace(/\s+/g, ' ').trim();
+      };
+      r.onerror = e => {
+        failed = e.error;
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('Allow the microphone, or dictate into the box with Wispr Flow.', 'err');
+      };
+      r.onend = () => {
+        const stoppedByDoctor = r.userStopped || session.userStopped;
+        if (alive && !stoppedByDoctor && !['not-allowed', 'service-not-allowed', 'audio-capture', 'aborted'].includes(failed) && session.restarts++ < 20) { failed = ''; rec = begin(); return; } // a pause: keep listening (never after the screen is left)
+        rec = null; b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Start speaking');
+        $('#dict').value = `${base} ${finalText}`.replace(/\s+/g, ' ').trim();
+        if (finalText.trim() && alive) read($('#dict').value).then(() => { if (alive) askMissing(); }); // ask once the cards are made
+      };
+      r.start();
+      return r;
     };
-    rec.onend = () => { rec = null; b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Start speaking'); read($('#dict').value).then(() => { if (alive) askMissing(); }); }; // ask for what is missing once the reading is in
-    rec.onerror = e => { if (e.error === 'not-allowed') toast('Allow the microphone, or dictate into the box with Wispr Flow.', 'err'); };
+    session.restarts = 0;
     b.setAttribute('aria-pressed', 'true'); b.setAttribute('aria-label', 'Stop speaking');
-    rec.start();
+    rec = begin();
   });
 
   // ---------- events ----------

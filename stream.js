@@ -267,10 +267,12 @@ export class StreamCall {
       first = false;
       if (!out.llm) break;
       const lang = this.s.p.lang, t0 = Date.now();
-      let spoken = 0, firstAt = null, hAt = heardAt;
+      let spoken = 0, firstAt = null, hAt = heardAt, wrongScript = false;
       const started = new Promise(res => { this.onLlmStart = res; });
       const onSentence = text => {
         if (this.state === 'ended' || turn !== this.turnNo || !text.trim()) return;
+        // The call's language only (the patient chose it): a sentence in another script is never played.
+        if ({ en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[lang]?.test(text)) { wrongScript = true; return; }
         spoken++; firstAt ??= Date.now() - t0; this.onLlmStart?.();
         this.say([{ text: text.trim(), lang, streamed: true }], hAt); hAt = null;
       };
@@ -288,7 +290,7 @@ export class StreamCall {
       if (this.inflight?.turn === turn) this.inflight = null;
       if (this.state === 'ended' || turn !== this.turnNo) return;
       if (spoken) this.session.lines.push({ who: 'agent', text: r.reply || '(reply)', en: r.reply_english });
-      out = step(this.s, { type: 'llm', ...r, spoken: spoken > 0 });
+      out = step(this.s, { type: 'llm', ...r, spoken: spoken > 0 && !wrongScript }); // a dropped wrong-language reply: its English line is said instead
       heardAt = spoken ? null : heardAt;
     }
     if (this.rt && this.s.p.lang !== this.rtLang) this.connectStt(this.s.p.lang); // the patient chose another language

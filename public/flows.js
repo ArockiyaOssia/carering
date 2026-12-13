@@ -50,11 +50,16 @@ export function step(s, input) {
   const effect = e => out.effects.push(e);
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
   if (speech?.intent === 'taken' && isQuestionBack(input.text)) speech.intent = 'unknown'; // a question, not a yes: the model answers it
-  if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered'; // the model called a question "taken" on a real call
+  if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered';
+  if (input.type === 'llm' && ['not_taken', 'taken'].includes(input.intent) && /did ?n.?o?t catch|didn.?t catch|not clear|say (it )?again|சரியா கேக்கல|கேக்கல|புரியல|समझ नहीं|सुनाई नहीं/i.test(`${input.reply ?? ''} ${input.reply_english ?? ''}`)) input.intent = 'unclear'; // the model said it did not understand: no decision from that turn
+  if (input.type === 'llm' && input.reply) { // the call's language only: a reply in another script is replaced by its English line (or dropped)
+    const wrong = { en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[s.p.lang];
+    if (wrong?.test(input.reply)) { input.reply = s.p.lang === 'en' && input.reply_english && !wrong.test(input.reply_english) ? input.reply_english : ''; input.spoken = false; }
+  } // the model called a question "taken" on a real call
   if (input.type === 'speech' && input.text) { s.history.push({ who: 'patient', text: input.text }); s.lastText = input.text; }
 
   // Voicemail or a network message answered: say nothing to it, try again later (a dose call is not a miss yet).
-  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && signals(input.text).voicemail && s.history.filter(h => h.who === 'patient').length <= 3) {
+  if (input.type === 'speech' && input.text && !['done', 'closing'].includes(s.phase) && signals(input.text).voicemail && s.history.filter(h => h.who === 'patient').length <= 5) {
     out.effects.push({ kind: 'retry', minutes: 30 });
     s.phase = 'done'; out.end = 'not answered (voicemail): calling back'; return out;
   }
@@ -153,6 +158,27 @@ export function step(s, input) {
   // A tablet's look ("yellow-ஆ oval-ஆ இருக்கு", "round white one, right?"): yes if it matches the prescription,
   // "don't take it, I'll ask the doctor" if the shape is different. Never a call-back or "take it now?" for this.
   const SHAPE_SAY = { round: /round|உருண்டை|ரவுண்ட்|गोल/i, oval: /oval|ஓவல்|முட்டை|ओवल|अंडाकार/i, long: /long|நீள|लंबी/i, capsule: /capsule|கேப்ஸ்யூல்|कैप्सूल/i };
+  const greetBack = text => {
+    const t = text.trim().replace(/[.!?,।]+$/g, '');
+    if (t.split(/\s+/).length > 4 || !/^(hi|hello|hey|hai|good (morning|afternoon|evening)|vanakkam|வணக்கம்|ஹலோ|ஹாய்|namaste|नमस्ते|नमस्कार|हेलो|हाय)(?=$|[\s,])/i.test(t)) return null;
+    if (s.greetedBack) return null; // once; a second "hello" is "are you there?", the model takes it
+    s.greetedBack = true; add('greetBack');
+    if (s.phase === 'help') return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
+    if (s.phase === 'closing') { add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
+    s.asked = Math.max(1, s.asked ?? 1); return reask();
+  };
+  const onlyCheck = text => {
+    if (!/\bonly\b|\bjust\b|மட்டும்|மட்டுமா|सिर्फ़|सिर्फ|बस/i.test(text) || s.type !== 'dose') return null;
+    const named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))].filter(m => s.meds.includes(m));
+    if (named.length !== 1) return null;
+    // "white மட்டும் போட்டேன்" / "I took only the white one": that one taken, the rest still due.
+    if (classify(text).intent === 'taken' && !isQuestionBack(text) && !/only that\b|that only|மட்டுமா|सिर्फ़ वो\??$/i.test(text.trim())) {
+      return partly({ took: [named[0].name], missing: s.meds.filter(m => m !== named[0]).map(m => m.name) });
+    }
+    add('onlyThis', { meds: s.meds, rest: s.meds.filter(m => m !== named[0]) });
+    if (s.phase === 'closing') { s.pending = null; s.missing = s.meds.filter(m => m !== named[0]); s.took = [named[0]]; return listen('help', 'yesno', { timeout: 45, label: 'taking it now' }); } // "only that one" after a "taken": the rest is still due
+    return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask();
+  };
   const lookCheck = text => {
     const c = classify(text);
     if ((c.intent === 'taken' && !isQuestionBack(text)) || c.intent === 'red_flag') return null;
@@ -223,8 +249,10 @@ export function step(s, input) {
     return closing(`${out.map(m => m.name).join(', ')} ran out: family and doctor told`);
   };
   // Wait on the line while they take it: the full line once, then short and varied.
+  // "Take it now, I'm on the line" is said once, right after the agent says what to take; after that it waits
+  // quietly (it was said after every answer on a real call).
   const waitOn = (label = 'taking it now') => {
-    if (s.waitSaid) add('helpWaitShort', { n: s.waitSaid }); else add('helpWait');
+    if (!s.waitSaid) add('helpWait');
     s.waitSaid = (s.waitSaid ?? 0) + 1;
     return listen('help', 'yesno', { timeout: 45, label });
   };
@@ -235,6 +263,7 @@ export function step(s, input) {
     if (!missing.length || missing.length === s.meds.length || s.phase !== 'dose') return null;
     if (!took.length) return null; // "didn't take" with one tablet named is not "took the others": no evidence, so not partial
     s.missing = missing; s.took = took;
+    missing.forEach(med => add('describe', { med })); // name the one still to take, by look
     return waitOn();
   };
   const keypad = () => { add('keypad'); s.phase = 'keypad'; out.listen = { mode: 'voice', chips: 'yesno', timeout: 10 }; return out; };
@@ -288,7 +317,7 @@ export function step(s, input) {
     if (++s.chats > 4) return s.phase === 'med' ? nextMed() : s.phase === 'qa' ? closeExplain() : yesNo(); // keep the call short
     // answered / off topic / doctor question: the model's own words already brought them back. A scripted
     // re-ask on top of every reply is what made calls sound pre-recorded; only when it said nothing.
-    if (s.type === 'dose' && ['dose', 'help', 'confirm'].includes(s.phase) && input.reply) {
+    if (s.type === 'dose' && ['dose', 'help', 'confirm', 'closing'].includes(s.phase) && input.reply) {
       const due = s.phase === 'help' && s.missing?.length ? s.missing : s.meds;
       const said = new Set(medMentions(input.reply, s.meds).map(m => s.meds[m.med]));
       if (said.size && due.some(m => !said.has(m))) add('nowTabletsShort', { meds: due }); // the model left a tablet out: say all of them
@@ -300,16 +329,18 @@ export function step(s, input) {
   // The patient can change language at any point: by asking for one, or by answering in Tamil or Hindi script.
   // (English words inside Tamil or Hindi speech are normal, so English is taken only when asked for.)
   if (input.type === 'speech' && input.text && !['new', 'lang', 'done'].includes(s.phase)) {
-    const asked = langAsked(input.text), script = langOfReply(input.text), to = asked || (script !== 'en' ? script : '');
+    // The language changes only when the patient asks for one ("speak English", "தமிழ்ல பேசுங்க"), never because
+    // they said a few words in another language. Then it stays until they ask again.
+    const asked = langAsked(input.text), to = asked;
     if (to && to !== s.p.lang) {
-      s.p.lang = to; s.p.langConfirmed = true; effect({ kind: 'lang', lang: to }); add('langSet');
-      if (asked) return reask(); // "speak Tamil": say the last question again in Tamil
-    } else if (asked && asked === s.p.lang && !['closing', 'flagConfirm'].includes(s.phase)) { add('langSet'); return reask(); } // already in it: say it again
+      s.p.lang = to; s.p.langConfirmed = true; s.langSaid = true; effect({ kind: 'lang', lang: to }); add('langSet');
+      s.asked = 0; return reask(); // the full question again, tablet names included, in the new language
+    } else if (asked && asked === s.p.lang && !s.langSaid && !['closing', 'flagConfirm'].includes(s.phase)) { s.langSaid = true; add('langSet'); return reask(); } // already in it: once, then never again
   }
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done
     if (speech.intent === 'red_flag') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; return onFlag(speech); }
-    if (s.type === 'dose') { const q = lookCheck(input.text) ?? tabletQuestion(input.text); if (q) return q; }
+    if (s.type === 'dose') { const q = greetBack(input.text) ?? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text); if (q) return q; }
     if (s.type === 'dose' && signals(input.text).which) return whichNow(); // "which tablet?" at "anything else?": help again
     if (signals(input.text).hear) { add('canHear'); add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
     if (speech.intent === 'stop_calls') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
@@ -415,7 +446,7 @@ export function step(s, input) {
     if (sig.timeNow) { add('timeNow'); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask(); } // "what time is it?"
     if (sig.hear && speech.intent !== 'taken' && speech.intent !== 'not_taken') { add('canHear'); return reask(); } // "can you hear me?": yes, then the question
     if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; return waitOn(); }
-    { const q = !sig.double && !sig.ranOut ? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
+    { const q = !sig.double && !sig.ranOut ? greetBack(input.text) ?? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
     if (sig.which && !sig.double && !sig.ranOut) return whichNow();
     if (sig.double) return doubleDose(input.text);
     if (sig.ranOut) return ranOut(input.text);
