@@ -326,6 +326,18 @@ assert.ok(!store.summaryDue());
   assert.match(o.say[0].text, /^ஆமா.*வெள்ளை.*அதோட மஞ்சள்/);
   const w = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(w, { type: 'start' });
   assert.ok(step(w, sp('மஞ்சள் எதுக்கு குடுத்திருக்காங்க?')).llm, '"why the yellow one?" is a real question for the model, not "is it this one?"');
+  // Third call: "is this call for morning or night?" and the wait line said once.
+  const t = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(t, { type: 'start' });
+  step(t, sp('இல்லையே'));
+  let q = step(t, sp('இப்போ நீங்க call பண்ண time காலையிலயா இல்ல night-ஆ?'));
+  assert.match(q.say[0].text, /^இது காலை மாத்திரைக்கான call.*வெள்ளை.*மஞ்சள்/);
+  const waits = [];
+  for (const x of ['ம்', 'அதை மட்டும் சொல்லு', 'ம்']) waits.push(...step(t, sp(x)).say.map(l => l.text));
+  assert.ok(waits.filter(l => /நான் லைன்ல இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
+  // The model naming only some of the tablets due now gets the full list after it.
+  const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
+  q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
+  assert.ok(q.say.some(l => /Glycomet.*Telma/.test(l.text)), 'Telma added back');
   o = step(c, sp('போட்டுட்டேன்'));
   assert.equal(c.phase, 'closing');
   o = step(c, sp('நைட்டுக்கு எது?'));
