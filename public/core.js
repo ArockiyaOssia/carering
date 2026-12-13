@@ -555,6 +555,8 @@ const TPL = {
   // "The yellow one is oval, different, right?": checked against the prescription.
   looksRight: c => [`ஆமா ${honour(c.p)}, ${lookText('ta', c.med)} தான் ${c.med.name}. அது சரி தான்.`, `हाँ जी, ${lookText('hi', c.med)} ही ${c.med.name} है। वो सही है।`, `Yes, the ${lookText('en', c.med)} is ${c.med.name}. That's the right one.`],
   looksWrong: c => [`${c.med.name} ${lookText('ta', c.med)}-ஆ இருக்கணும் ${honour(c.p)}. வேற மாதிரி இருந்தா அதை இப்போ எடுக்க வேண்டாம், doctor கிட்ட கேட்டு சொல்றேன்.`, `${c.med.name} ${lookText('hi', c.med)} होनी चाहिए जी। अलग दिखे तो अभी मत लीजिए, मैं doctor से पूछकर बताती हूँ।`, `${c.med.name} should be the ${lookText('en', c.med)}. If yours looks different, don't take it now; I'll check with the doctor.`],
+  // The patient greets back ("hey Meena", "வணக்கம்"): a warm hello, then the question in a few words.
+  greetBack: c => [`Hello ${honour(c.p)}, நல்லா இருக்கீங்களா?`, `नमस्ते जी, आप कैसे हैं?`, `Hello ${c.p.name}, hope you're doing well.`],
   // "Only that white tablet?": no, all of this time's tablets (or yes, if it is the only one).
   onlyThis: c => (c.rest?.length
     ? [`இல்ல ${honour(c.p)}, அது மட்டும் இல்ல. ${looks('ta', c.meds)}, ரெண்டுமே இப்போ எடுக்கணும்.`, `नहीं जी, सिर्फ़ वो नहीं। ${looks('hi', c.meds)}, दोनों अभी लेनी हैं।`, `No, not only that one. Take the ${looks('en', c.meds)}, both of them, now.`]

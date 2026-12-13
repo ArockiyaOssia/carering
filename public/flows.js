@@ -51,6 +51,7 @@ export function step(s, input) {
   const speech = input.type === 'speech' && input.text ? classify(input.text) : null;
   if (speech?.intent === 'taken' && isQuestionBack(input.text)) speech.intent = 'unknown'; // a question, not a yes: the model answers it
   if (input.type === 'llm' && input.intent === 'taken' && isQuestionBack(s.lastText)) input.intent = 'answered';
+  if (input.type === 'llm' && ['not_taken', 'taken'].includes(input.intent) && /did ?n.?o?t catch|didn.?t catch|not clear|say (it )?again|சரியா கேக்கல|கேக்கல|புரியல|समझ नहीं|सुनाई नहीं/i.test(`${input.reply ?? ''} ${input.reply_english ?? ''}`)) input.intent = 'unclear'; // the model said it did not understand: no decision from that turn
   if (input.type === 'llm' && input.reply) { // the call's language only: a reply in another script is replaced by its English line (or dropped)
     const wrong = { en: /[\u0B80-\u0BFF\u0900-\u097F]/, ta: /[\u0900-\u097F]/, hi: /[\u0B80-\u0BFF]/ }[s.p.lang];
     if (wrong?.test(input.reply)) { input.reply = s.p.lang === 'en' && input.reply_english && !wrong.test(input.reply_english) ? input.reply_english : ''; input.spoken = false; }
@@ -157,6 +158,15 @@ export function step(s, input) {
   // A tablet's look ("yellow-ஆ oval-ஆ இருக்கு", "round white one, right?"): yes if it matches the prescription,
   // "don't take it, I'll ask the doctor" if the shape is different. Never a call-back or "take it now?" for this.
   const SHAPE_SAY = { round: /round|உருண்டை|ரவுண்ட்|गोल/i, oval: /oval|ஓவல்|முட்டை|ओवल|अंडाकार/i, long: /long|நீள|लंबी/i, capsule: /capsule|கேப்ஸ்யூல்|कैप्सूल/i };
+  const greetBack = text => {
+    const t = text.trim().replace(/[.!?,।]+$/g, '');
+    if (t.split(/\s+/).length > 4 || !/^(hi|hello|hey|hai|good (morning|afternoon|evening)|vanakkam|வணக்கம்|ஹலோ|ஹாய்|namaste|नमस्ते|नमस्कार|हेलो|हाय)(?=$|[\s,])/i.test(t)) return null;
+    if (s.greetedBack) return null; // once; a second "hello" is "are you there?", the model takes it
+    s.greetedBack = true; add('greetBack');
+    if (s.phase === 'help') return listen('help', 'yesno', { timeout: 45, label: 'taking it now' });
+    if (s.phase === 'closing') { add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
+    s.asked = Math.max(1, s.asked ?? 1); return reask();
+  };
   const onlyCheck = text => {
     if (!/\bonly\b|\bjust\b|மட்டும்|மட்டுமா|सिर्फ़|सिर्फ|बस/i.test(text) || s.type !== 'dose') return null;
     const named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))].filter(m => s.meds.includes(m));
@@ -239,8 +249,10 @@ export function step(s, input) {
     return closing(`${out.map(m => m.name).join(', ')} ran out: family and doctor told`);
   };
   // Wait on the line while they take it: the full line once, then short and varied.
+  // "Take it now, I'm on the line" is said once, right after the agent says what to take; after that it waits
+  // quietly (it was said after every answer on a real call).
   const waitOn = (label = 'taking it now') => {
-    if (s.waitSaid) add('helpWaitShort', { n: s.waitSaid }); else add('helpWait');
+    if (!s.waitSaid) add('helpWait');
     s.waitSaid = (s.waitSaid ?? 0) + 1;
     return listen('help', 'yesno', { timeout: 45, label });
   };
@@ -328,7 +340,7 @@ export function step(s, input) {
   if (s.phase === 'closing') {
     if (input.type !== 'speech' || !input.text) return goodbye(); // silence or a key after "anything else?": done
     if (speech.intent === 'red_flag') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; return onFlag(speech); }
-    if (s.type === 'dose') { const q = onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text); if (q) return q; }
+    if (s.type === 'dose') { const q = greetBack(input.text) ?? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text); if (q) return q; }
     if (s.type === 'dose' && signals(input.text).which) return whichNow(); // "which tablet?" at "anything else?": help again
     if (signals(input.text).hear) { add('canHear'); add('anyMore'); return listen('closing', 'yesno', { timeout: 7, label: 'anything else' }); }
     if (speech.intent === 'stop_calls') { out.effects.push(...(s.pending?.effects ?? [])); s.pending = null; add('optOut'); effect({ kind: 'optout', text: input.text }); return finish('asked not to be called again'); }
@@ -434,7 +446,7 @@ export function step(s, input) {
     if (sig.timeNow) { add('timeNow'); return s.phase === 'help' ? listen('help', 'yesno', { timeout: 45, label: 'taking it now' }) : reask(); } // "what time is it?"
     if (sig.hear && speech.intent !== 'taken' && speech.intent !== 'not_taken') { add('canHear'); return reask(); } // "can you hear me?": yes, then the question
     if (sig.goingTo) { s.missing = s.missing?.length ? s.missing : s.meds.filter(m => !s.took?.includes(m)); s.took ??= []; s.waiting = true; return waitOn(); }
-    { const q = !sig.double && !sig.ranOut ? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
+    { const q = !sig.double && !sig.ranOut ? greetBack(input.text) ?? onlyCheck(input.text) ?? lookCheck(input.text) ?? tabletQuestion(input.text) : null; if (q) return q; }
     if (sig.which && !sig.double && !sig.ranOut) return whichNow();
     if (sig.double) return doubleDose(input.text);
     if (sig.ranOut) return ranOut(input.text);
