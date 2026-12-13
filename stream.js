@@ -5,7 +5,7 @@
 // engine as every other call. If the patient talks over the agent, the agent stops at once (barge-in).
 import { WebSocketServer } from 'ws';
 import { drive } from './public/flows.js';
-import { classify } from './public/core.js';
+import { classify, sttTerms } from './public/core.js';
 import { callSession, finish, hangup, talk } from './phone.js';
 import { phoneAudio, stt, ulawToPcm, pcmToWav } from './voice.js';
 
@@ -113,7 +113,7 @@ function run(ws, session) {
       if (!audio || ended || session.end) return void startSilence(); // a noise, not an answer: keep waiting
       const t = Date.now();
       let text = '';
-      try { text = (await stt(pcmToWav(audio), listen?.sttLang ?? s.p.lang)).transcript; } catch (e) { console.warn(`live call: speech-to-text failed (${e.message})`); }
+      try { text = (await stt(pcmToWav(audio), listen?.sttLang ?? s.p.lang, 'audio/wav', { keyterms: sttTerms(s.p) })).transcript; } catch (e) { console.warn(`live call: speech-to-text failed (${e.message})`); }
       console.log(`live call heard "${text}" in ${Date.now() - t} ms`);
       if (!text) return void startSilence();
       bargeIn(); // the patient has answered: no need to finish the question

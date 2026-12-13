@@ -259,3 +259,14 @@ const up = sent.at(-1);
 assert.ok(up.method === 'POST' && up.url === 'https://x.supabase.co/rest/v1/carering_state' && JSON.parse(up.body).id === 'local');
 assert.deepEqual(JSON.parse(up.body).data.patients.map(p => p.id), ['z', 'y']);
 console.log('server checks passed');
+
+// Dictation: dose shorthand that speech-to-text mishears is put back; the doctor's medical words are passed as hints (Sarvam: 50 max).
+const { fixDosing } = await import('./public/core.js');
+const { spokenNumbers } = await import('./public/core.js');
+assert.equal(spokenNumbers('Hb nine point eight, TLC eleven thousand two hundred, platelets one point eight lakh, Hba one C eight point two, BP one forty over ninety, type two diabetes, L four L five, Telma forty, take the left one'),
+  'Hb 9.8, TLC 11200, platelets 1.8 lakh, HbA1c 8.2, BP 140 over 90, type 2 diabetes, L4 L5, Telma 40, take the left one');
+assert.equal(fixDosing('Glycomet 500 B D After Food, Telma 40 Eau De morning, Atorva 10 H S, Dolo T D S'), 'Glycomet 500 BD After Food, Telma 40 OD morning, Atorva 10 HS, Dolo TDS');
+const { dictationTerms } = await import('./public/medterms.js');
+for (const k of ['rx', 'radiology', 'lab', 'opd', 'discharge', 'procedure', 'other', 'auto']) assert.ok(dictationTerms(k).length > 20 && dictationTerms(k).length <= 50, k);
+assert.ok(dictationTerms('rx').includes('Glycomet') && dictationTerms('radiology').includes('disc bulge'));
+console.log('dictation word checks passed');

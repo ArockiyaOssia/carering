@@ -1,8 +1,19 @@
 // Finds medical words a dictation probably meant: spoken spine levels ("L for" -> L4), and words a letter or two
 // away from a known term ("tibial" -> tibia? "glycomed" -> Glycomet). Returns suggestions only; the AI model
 // weighs them against the context and the doctor accepts or rejects each one.
-import { TERMS } from './lexicon.js';
-import { skeleton } from './core.js';
+import { TERMS, LEXICON } from './lexicon.js';
+import { skeleton, FORMULARY } from './core.js';
+
+// Up to 50 words (Sarvam's limit) speech-to-text should expect while a doctor dictates, by screen or report kind.
+// Spine levels are left out: spineLevels() below fixes those.
+const PICK = { rx: ['medicine'], radiology: ['finding', 'anatomy'], lab: ['test'], opd: ['diagnosis', 'medicine'], discharge: ['diagnosis', 'procedure', 'medicine'], procedure: ['procedure', 'anatomy'], other: ['word', 'diagnosis'], auto: ['finding', 'diagnosis', 'test', 'word'] };
+export function dictationTerms(kind) {
+  const ok = t => t.length >= 3 && t.length <= 64 && !/^[A-Z]\d{1,2}(-[A-Z]?\d{1,2})?$/.test(t);
+  const lists = (PICK[kind] ?? PICK.auto).map(k => LEXICON[k].filter(ok));
+  const out = kind === 'rx' ? ['BD', 'OD', 'TDS', 'HS', 'SOS', 'after food', 'before food', 'giddiness', 'leg swelling', 'chest pain', 'breathlessness', ...Object.keys(FORMULARY).map(k => k[0].toUpperCase() + k.slice(1))] : [];
+  for (let i = 0; out.length < 50 && lists.some(l => i < l.length); i++) for (const l of lists) if (i < l.length && out.length < 50) out.push(l[i]);
+  return [...new Set(out)].slice(0, 50);
+}
 
 const NUM = { one: 1, two: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
 const n = v => NUM[v.toLowerCase()] ?? Number(v);

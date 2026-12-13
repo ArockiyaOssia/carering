@@ -2,7 +2,7 @@
 // 2) The server texts the family contact and schedules the calls. 3) Follow-ups shows what the calls found.
 // Reports: the doctor speaks any medical report and shares it (reports.js). Settings: doctor, voice, call style.
 // When no phone key (Plivo or Twilio) is set, calls play in a simulated patient phone in the browser.
-import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, langAsked } from './core.js';
+import { parsePrescription, spokenDigits, classify, classifyDoubt, infoRequest, line, colourFor, shapeFor, COLOURS, SHAPES, SLOTS, SLOT_TIME, FLAG_EN, langAsked, sttTerms } from './core.js';
 import { startCall, drive, noAnswer, allLines } from './flows.js';
 import { Mic } from './voice-io.js';
 import { initReports } from './reports.js';
@@ -140,8 +140,9 @@ function startMeter() {
   meter();
 }
 
-async function transcribe(wav, lang) {
-  const r = await fetch(`/api/stt?lang=${lang}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
+// q: { ctx: 'rx' | a report kind } for a doctor's dictation, or { terms: 'Glycomet|Telma' } for a call.
+async function transcribe(wav, lang, q = {}) {
+  const r = await fetch(`/api/stt?${new URLSearchParams({ lang, ...q })}`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
   return j.transcript;
@@ -152,7 +153,7 @@ function showMic(on, text = '') { $('#mic').hidden = !on; $('#micText').textCont
 let pendingReply = null; // set while the agent waits for the patient: voice, chip, typed text or keypad
 
 // One utterance through VAD + Sarvam STT, racing chips, typing and keypad.
-function listenSarvam(lang, timeout) {
+function listenSarvam(lang, timeout, terms = []) {
   return new Promise(resolve => {
     let done = false, cancel = () => {};
     const finish = r => { if (done) return; done = true; pendingReply = null; showMic(false); cancel(); resolve(r); };
@@ -167,7 +168,7 @@ function listenSarvam(lang, timeout) {
         showMic(true, 'Transcribing with Sarvam…');
         // Clarity from the signal-to-noise ratio: a noisy line asks to confirm before saving.
         const conf = Math.round(Math.max(0.2, Math.min(0.97, (heard.snrDb - 4) / 20)) * 100) / 100;
-        try { finish({ type: 'speech', text: await transcribe(heard.wav, lang), conf, via: 'Sarvam STT' }); } catch (e) {
+        try { finish({ type: 'speech', text: await transcribe(heard.wav, lang, terms.length ? { terms: terms.join('|') } : {}), conf, via: 'Sarvam STT' }); } catch (e) {
           console.warn('speech-to-text failed:', e.message);
           finish({ type: 'speech', text: '', conf: 0.2, via: 'mic' }); // unclear: ask again, then keypad
         }
@@ -177,8 +178,8 @@ function listenSarvam(lang, timeout) {
 }
 
 // Browser speech recognition when no Sarvam key is set.
-function listenReply(lang, { keysOnly = false, timeout = 9000 } = {}) {
-  if (micOn && !keysOnly) return listenSarvam(lang, timeout);
+function listenReply(lang, { keysOnly = false, timeout = 9000, terms = [] } = {}) {
+  if (micOn && !keysOnly) return listenSarvam(lang, timeout, terms);
   return new Promise(resolve => {
     let rec, timer, done = false;
     const finish = r => {
@@ -252,7 +253,7 @@ async function dictateSarvam() {
   while (!stopped) {
     const heard = await new Promise(res => { cancel = mic.listen({ timeoutMs: 120000, onEnd: res }); });
     if (!heard) continue;
-    try { appendText(await transcribe(heard.wav, 'en')); } catch (e) { note('#parseNote', `Speech-to-text failed: ${e.message}`, 'warn'); }
+    try { appendText(await transcribe(heard.wav, 'en', { ctx: 'rx' })); } catch (e) { note('#parseNote', `Speech-to-text failed: ${e.message}`, 'warn'); }
   }
   setDictating(false);
   clearTimeout(parseTimer);
@@ -760,7 +761,7 @@ async function sayAll(call, p, items, bargeIn = false) {
 }
 async function hear(call, p, listen = {}) {
   // At least 15 s in the simulator: someone reading and tapping a reply chip is slower than someone talking.
-  const r = await listenReply(listen.sttLang ?? p.lang, { keysOnly: listen.mode === 'keys', timeout: Math.max(listen.timeout ?? 10, 15) * 1000 });
+  const r = await listenReply(listen.sttLang ?? p.lang, { keysOnly: listen.mode === 'keys', timeout: Math.max(listen.timeout ?? 10, 15) * 1000, terms: sttTerms(p) });
   if (r.type === 'speech') addLine(call, 'patient', r.text, { conf: r.conf, intent: listen.label ?? (infoRequest(r.text) ? 'tablet help' : classify(r.text).intent), via: r.via });
   else if (r.type === 'key') addLine(call, 'patient', `Pressed ${r.key}`, { intent: 'keypad' });
   else addLine(call, 'system', 'Silence');

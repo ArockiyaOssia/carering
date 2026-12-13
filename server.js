@@ -8,8 +8,8 @@ import { parsePlan, answerDoubt, converse, llmName, translateForPatient, draftRe
 import { speak, stt, prewarm, voiceReady, voiceProviders, setVoiceChoice, voiceChoice, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
 import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, saveReport, callReport } from './store.js';
-import { SLOTS } from './public/core.js';
-import { checkTerms } from './public/medterms.js';
+import { SLOTS, fixDosing, spokenNumbers } from './public/core.js';
+import { checkTerms, dictationTerms } from './public/medterms.js';
 import { attachStreams } from './stream.js';
 
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
@@ -256,7 +256,14 @@ async function route(req, res, url) {
     const lang = url.searchParams.get('lang'), only = url.searchParams.get('provider') || undefined;
     if (!voiceReady() || ![...LANGS, 'auto'].includes(lang) || (only && !voiceProviders()[only])) return send(res, 400, { error: 'speech-to-text key not set' });
     const audio = await readBytes(req, 2_000_000); // ~60 s of 16 kHz WAV
-    try { return send(res, 200, await stt(audio, lang, 'audio/wav', { only })); } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
+    // Domain words to expect: a dictation's medical terms (ctx = rx or a report kind), or a call's tablet names (terms).
+    const ctx = url.searchParams.get('ctx'), terms = String(url.searchParams.get('terms') ?? '').split('|').map(t => t.trim()).filter(Boolean).slice(0, 50);
+    try {
+      const out = await stt(audio, lang, 'audio/wav', { only, keyterms: ctx ? dictationTerms(ctx) : terms });
+      if (!ctx) return send(res, 200, out);
+      const text = fixDosing(spokenNumbers(out.transcript)); // numbers and dose shorthand as a doctor writes them
+      return send(res, 200, { ...out, transcript: ctx === 'rx' ? text : checkTerms(text).text }); // reports: spine levels too (L4-L5)
+    } catch (e) { console.warn(e.message); return send(res, 400, { error: 'stt_failed' }); }
   }
   if (req.method === 'POST' && pathname === '/api/prewarm') {
     const { texts, lang } = await readJson(req);

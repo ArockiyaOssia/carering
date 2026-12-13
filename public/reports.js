@@ -36,7 +36,7 @@ export function initReports({ $, esc, note, post, when, cfg, state, mic, ensureM
       stop = () => { stopped = true; if (!mic.endNow()) cancel(); };
       while (!stopped) {
         const heard = await new Promise(res => { cancel = mic.listen({ timeoutMs: 120000, onEnd: res }); });
-        if (heard) try { append(await transcribe(heard.wav, 'en')); } catch (e) { note('#repNote', `Speech-to-text failed: ${e.message}`, 'warn'); }
+        if (heard) try { append(await transcribe(heard.wav, 'en', { ctx: kind })); } catch (e) { note('#repNote', `Speech-to-text failed: ${e.message}`, 'warn'); }
       }
       setDictating(false);
       if ($('#repText').value.trim()) make();

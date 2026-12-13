@@ -462,6 +462,42 @@ export function line(lang, key, ctx) {
   return { text: lang === 'hi' ? hi : lang === 'en' ? en : ta, en, lang };
 }
 
+// Words a call's speech-to-text should expect: this patient's tablets, their name and the doctor's.
+export const sttTerms = p => [...new Set([...(p.plan?.medicines ?? []).map(m => m.name), p.name, p.doctor])].filter(Boolean);
+
+// Dose shorthand that speech-to-text spells out or mishears in a dictation: "B D" -> BD, "Eau De" -> OD, "T D S" -> TDS.
+export const fixDosing = text => String(text)
+  .replace(/\beau de\b/gi, 'OD')
+  .replace(/\b([tq])\.?\s+([di])\.?\s+([sd])\b\.?/gi, (m, a, b, c) => `${a}${b}${c}`.toUpperCase())
+  .replace(/\b([bo])\.?\s+d\b\.?/gi, (m, a) => `${a.toUpperCase()}D`)
+  .replace(/\bh\.?\s+s\b\.?/gi, 'HS')
+  .replace(/\bs\.?\s+o\.?\s+s\b\.?/gi, 'SOS');
+
+// Numbers a dictation's speech-to-text wrote as words: "nine point eight" -> 9.8, "eleven thousand two hundred" -> 11200,
+// "one forty over ninety" -> 140 over 90, "type two" -> type 2, "L four L five" -> L4 L5, "HbA one c" -> HbA1c.
+// A lone one to nine stays a word ("the left one", "three months").
+const NUM_EN = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const NUM_WORD = Object.keys(NUM_EN).join('|');
+const NUM_RUN_EN = new RegExp(String.raw`\b(?:${NUM_WORD}|point)(?:[\s-]+(?:and[\s-]+)?(?:${NUM_WORD}|hundred|thousand|point))+\b`, 'gi');
+function numberRun(run) {
+  const toks = run.toLowerCase().split(/[\s-]+/).filter(t => t !== 'and');
+  const whole = ts => { let total = 0, cur = 0; for (const t of ts) { if (t === 'hundred') cur = (cur || 1) * 100; else if (t === 'thousand') { total += (cur || 1) * 1000; cur = 0; } else cur = cur && cur < 10 && NUM_EN[t] >= 10 ? cur * 100 + NUM_EN[t] : cur + NUM_EN[t]; } return total + cur; };
+  const p = toks.indexOf('point');
+  if (p !== -1) {
+    const dec = toks.slice(p + 1);
+    if (!dec.length || dec.some(t => !(NUM_EN[t] < 10))) return run;
+    return `${p ? whole(toks.slice(0, p)) : 0}.${dec.map(t => NUM_EN[t]).join('')}`;
+  }
+  if (toks.every(t => NUM_EN[t] < 10)) return toks.map(t => NUM_EN[t]).join(''); // digit by digit: a code or a number read out
+  return String(whole(toks));
+}
+export const spokenNumbers = text => String(text)
+  .replace(/\bhb\s?a\s?(?:1|one)\s?c\b/gi, 'HbA1c')
+  .replace(NUM_RUN_EN, numberRun)
+  .replace(new RegExp(String.raw`\b(type|grade|stage|class|level)\s+(${NUM_WORD})\b`, 'gi'), (m, w, n) => `${w} ${NUM_EN[n.toLowerCase()]}`)
+  .replace(/\b(ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b/gi, w => NUM_EN[w.toLowerCase()])
+  .replace(/\b([CTLS])[\s-]?(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g, (m, l, n) => `${l}${NUM_EN[n]}`);
+
 // Times of day the patient mentioned ("kaalaila", "रात", "night").
 export function timesSaid(text) {
   const toks = norm(text).trim().split(' ');

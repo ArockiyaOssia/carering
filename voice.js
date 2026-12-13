@@ -117,11 +117,15 @@ export async function prewarm(texts, lang, fmt = 'mp3') {
 }
 
 const HEAR = {
-  async sarvam(audio, lang, type) {
+  async sarvam(audio, lang, type, keyterms = []) {
     const form = new FormData();
     form.append('file', new Blob([audio], { type }), type === 'audio/wav' ? 'audio.wav' : 'audio.mp3');
     form.append('model', 'saaras:v4');
     form.append('language_code', LANG[lang] ?? 'unknown');
+    // Tamil or Hindi speech: English words (tablet names, "morning") stay in English letters instead of being respelt.
+    if (lang !== 'en') form.append('mode', 'codemix');
+    // Words to expect (this patient's tablets, or the medical terms of a dictation): saaras:v4 takes up to 50.
+    if (keyterms.length) form.append('keyterms', JSON.stringify(keyterms.slice(0, 50).map(k => String(k).slice(0, 64))));
     const r = await fetch('https://api.sarvam.ai/speech-to-text', { method: 'POST', headers: { 'api-subscription-key': process.env.SARVAM_API_KEY }, body: form, signal: AbortSignal.timeout(15_000) });
     if (!r.ok) throw new Error(`Sarvam STT ${r.status}`);
     const j = await r.json();

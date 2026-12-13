@@ -3,7 +3,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { startCall, drive, allLines, noAnswer } from './public/flows.js';
 import { converse } from './llm.js';
-import { classify } from './public/core.js';
+import { classify, sttTerms } from './public/core.js';
 import { tts, prewarm, stt, voiceReady } from './voice.js';
 
 const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN' };
@@ -160,7 +160,7 @@ export const talk = s => req => Promise.race([
 ]);
 
 // A Plivo recording of the patient's reply, heard by Sarvam. Returns '' for silence or when it cannot be heard.
-async function hear(params, lang) {
+async function hear(params, lang, keyterms = []) {
   if (Number(params.RecordingDurationMs ?? params.RecordingDuration * 1000) < 400) return '';
   // Our Plivo keys go with the download, so only ever to Plivo's own hosts.
   if (!/^https:\/\/([a-z0-9-]+\.)*plivo\.com\//i.test(params.RecordUrl)) { console.warn('plivo recording URL not on plivo.com: ignored'); return ''; }
@@ -173,7 +173,7 @@ async function hear(params, lang) {
       await new Promise(ok => setTimeout(ok, 250));
     }
     if (!r.ok) throw new Error(`recording HTTP ${r.status}`);
-    const { transcript } = await stt(Buffer.from(await r.arrayBuffer()), lang);
+    const { transcript } = await stt(Buffer.from(await r.arrayBuffer()), lang, 'audio/wav', { keyterms });
     console.log(`plivo heard "${transcript}" in ${Date.now() - t} ms`);
     return transcript;
   } catch (e) { console.warn(`plivo recording not heard: ${e.message}`); return ''; }
@@ -218,7 +218,7 @@ export async function webhook(route, id, url, raw, headers) {
     return [200, type, await twiml(session, await drive(s, { type: 'start' }, talk(s)))];
   }
   if (route === 'gather') {
-    const heard = params.SpeechResult || params.Speech || (params.RecordUrl && !params.Digits ? await hear(params, session.sttLang ?? s.p.lang) : '');
+    const heard = params.SpeechResult || params.Speech || (params.RecordUrl && !params.Digits ? await hear(params, session.sttLang ?? s.p.lang, sttTerms(s.p)) : '');
     const conf = params.Confidence || params.SpeechConfidenceScore; // Twilio || Plivo names
     const input = params.Digits ? { type: 'key', key: params.Digits }
       : heard ? { type: 'speech', text: heard, conf: conf ? Number(conf) : null }

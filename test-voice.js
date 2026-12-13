@@ -10,7 +10,7 @@ const quota = new Set(['el1']); // key 1 is out of credit
 globalThis.fetch = async (url, init = {}) => {
   url = String(url);
   const key = init.headers?.['xi-api-key'];
-  sent.push({ url, key });
+  sent.push({ url, key, body: init.body });
   if (url.startsWith('https://api.sarvam.ai/')) {
     if (!sarvamUp) return new Response('down', { status: 503 });
     return url.endsWith('text-to-speech') ? Response.json({ audios: [Buffer.from('sarvam mp3').toString('base64')] }) : Response.json({ transcript: 'சாப்டேன்', language_code: 'ta-IN' });
@@ -46,6 +46,11 @@ const heard = await stt(Buffer.from('wav'), 'ta', 'audio/wav', { keyterms: ['Gly
 assert.deepEqual(heard, { transcript: 'சாப்டேன்', language: 'ta-IN', provider: 'elevenlabs' });
 // The doctor's choice puts ElevenLabs first; the compare button asks one provider only, with no fallback.
 sarvamUp = true;
+// Sarvam hears Tamil in codemix (tablet names stay in English letters) with the words to expect; English stays plain.
+await stt(Buffer.from('wav'), 'ta', 'audio/wav', { keyterms: ['Glycomet', 'Telma'] });
+assert.ok(sent.at(-1).body.get('mode') === 'codemix' && sent.at(-1).body.get('keyterms') === '["Glycomet","Telma"]');
+await stt(Buffer.from('wav'), 'en');
+assert.ok(!sent.at(-1).body.has('mode') && !sent.at(-1).body.has('keyterms'));
 setVoiceChoice('elevenlabs');
 assert.equal((await speak('புதிய வரி', 'ta')).provider, 'elevenlabs');
 setVoiceChoice('sarvam');
