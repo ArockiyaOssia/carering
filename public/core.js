@@ -197,8 +197,10 @@ export function parsePrescription(input) {
   let warnings = [];
   const w = text.match(WARN_RE);
   if (w) {
-    warnings = w[1].split(/,|;|\.|\band\b|\bor\b/i).map(s => s.trim()).filter(Boolean);
-    text = text.slice(0, w.index);
+    // The warning signs end with their sentence: anything dictated after it (another tablet, the guardian) is still read.
+    const stop = w[1].search(/\.(\s|$)/), signs = stop === -1 ? w[1] : w[1].slice(0, stop), after = stop === -1 ? '' : w[1].slice(stop + 1);
+    warnings = signs.split(/,|;|\band\b|\bor\b/i).map(s => s.trim()).filter(Boolean);
+    text = `${text.slice(0, w.index)} ${after}`;
   }
   const h = text.match(HEADER_RE);
   if (h && !(h[1].toLowerCase() in FORMULARY)) {
@@ -218,7 +220,8 @@ export function parsePrescription(input) {
     const d = rest.match(DUR_RE);
     if (d) {
       const sep = rest.search(/[,.;]/);
-      if (sep !== -1 && sep < d.index) globalDays = durationOf(d); // "..., three months." applies to all
+      // "..., three months." applies to all; once one is said, a later "..., 14 days" belongs to its own tablet.
+      if (sep !== -1 && sep < d.index && !globalDays) globalDays = durationOf(d);
       else days = durationOf(d);
     }
     const raw = m[1].trim();

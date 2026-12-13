@@ -1,7 +1,7 @@
 // New prescription (workflow §4.2): speak it, check the cards, fix what is yellow, approve.
 // Reading the shorthand uses the same parser as the live app (public/core.js).
 import { api, can } from '../api.js';
-import { parsePrescription, spokenDigits, FORMULARY, colourFor, shapeFor } from '../../core.js';
+import { parsePrescription, spokenDigits, FORMULARY, colourFor, shapeFor, skeleton } from '../../core.js';
 import { esc, icon, pill, cap, COLOURS, SHAPES, time, day, toast, fail } from '../ui.js';
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -11,14 +11,16 @@ const MAX_MG = { glycomet: 1000, metformin: 1000, telma: 80, telmisartan: 80, te
 const WORDNUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, ten: 10, fifteen: 15, twenty: 20, thirty: 30, sixty: 60, ninety: 90 };
 
 const blankMed = () => ({ brand: '', strength: '', colour: '', shape: '', qty: 1, times: ['morning'], food: 'after', days: '', sos: null, critical: false, unsure: [] });
+const DRAFT = 'carering.v2.draft';
 const blankGuardian = () => ({ name: '', relation: '', cc: '+91', number: '', channel: 'sms', email: '' });
 
 export async function render(el) {
   const settings = await api('/settings').catch(() => ({ pharmacies: [] }));
   const s = {
     p: { name: '', age: '', gender: 'F', language: '', phone: '', diagnosis: '', advice: '', warnings: '', followUp: '', hearingMode: false },
-    meds: [], guardians: [], pharmacy: settings.pharmacies?.[0] ?? '', consent: false, edited: new Set(), lookup: null, asking: null,
+    meds: [], guardians: [], pharmacy: settings.pharmacies?.[0] ?? '', consent: false, edited: new Set(), medsEdited: false, lookup: null, asking: null,
   };
+  let alive = true; // false once approved or the screen is left: stops the spoken questions
 
   el.innerHTML = `<div class="page narrow">
     <div class="page-head rise"><div><p class="eyebrow">Under a minute, including the check</p><h1>New prescription</h1></div>
@@ -31,7 +33,8 @@ export async function render(el) {
       </div>
       <p class="ask" id="ask" hidden aria-live="polite"></p>
       <textarea id="dict" class="textarea" rows="3" placeholder="Speak or type here…" aria-label="What you said"></textarea>
-      <div class="toggles"><button class="btn primary" id="read">Make medicine cards</button><button class="link" id="byHand">or fill it in by hand</button><span class="small muted" id="readNote" role="status"></span></div>
+      <div class="toggles"><button class="btn primary" id="read">Make medicine cards</button><button class="link" id="byHand">or fill it in by hand</button><span class="small muted" id="readNote" role="status"></span>
+        <button class="link" id="startOver" style="margin-left:auto" hidden>Start over</button></div>
     </section>
 
     <section class="rise"><div class="sec-head"><h2>Patient</h2></div>
@@ -74,31 +77,55 @@ export async function render(el) {
   </div>`;
 
   const $ = sel => el.querySelector(sel);
+  const saveDraft = () => {
+    const has = s.p.name || s.meds.length || $('#dict')?.value.trim();
+    try { has ? localStorage.setItem(DRAFT, JSON.stringify({ p: s.p, meds: s.meds, guardians: s.guardians, pharmacy: s.pharmacy, consent: s.consent, dict: $('#dict').value, edited: [...s.edited], medsEdited: s.medsEdited, at: Date.now() })) : localStorage.removeItem(DRAFT); } catch { /* not kept */ }
+    if ($('#startOver')) $('#startOver').hidden = !has;
+  };
+  const clearDraft = () => { try { localStorage.removeItem(DRAFT); } catch { /* nothing kept */ } };
   const field = k => el.querySelector(`[data-p="${k}"]`);
   const setField = (k, v) => { s.p[k] = v; const f = field(k); if (f) f.type === 'checkbox' ? (f.checked = Boolean(v)) : (f.value = v ?? ''); };
 
   // ---------- reading the dictation ----------
-  function read(text, { quiet } = {}) {
+  // The server's AI reads natural speech best (/api/parse); the offline rules (core.js) fill whatever it missed and
+  // are used alone when there is no AI. Nothing the doctor typed or edited is overwritten.
+  const filled = o => Object.fromEntries(Object.entries(o ?? {}).filter(([, v]) => v !== '' && v != null));
+  let reading = 0;
+  async function read(text, { quiet } = {}) {
     if (!text.trim()) { if (!quiet) { $('#readNote').textContent = 'Speak or type the prescription first, or use the demo dictation.'; $('#dict').focus(); } return; }
-    const r = parsePrescription(text);
-    const pt = r.patient;
+    const ticket = ++reading;
+    $('#readNote').textContent = 'Reading…';
+    const rules = parsePrescription(text);
+    let ai = null;
+    try { ai = await api('/parse', { method: 'POST', body: { text } }); } catch { /* no AI on this server: the rules alone */ }
+    if (ticket !== reading || !alive) return; // a newer read started, or the screen was left
+    const pt = { ...rules.patient, ...filled(ai?.patient), family: ai?.patient?.family?.name || ai?.patient?.family?.phone ? ai.patient.family : rules.patient.family };
     for (const [k, v] of [['name', pt.name], ['age', pt.age], ['phone', pt.phone], ['gender', pt.gender]]) if (v && !s.edited.has(k)) setField(k, v);
-    const lang = /\benglish\b/i.test(text) ? 'English' : pt.lang === 'hi' ? 'Hindi' : pt.lang === 'ta' ? 'Tamil' : '';
+    const lang = pt.lang === 'en' || /\benglish\b/i.test(text) ? 'English' : pt.lang === 'hi' ? 'Hindi' : pt.lang === 'ta' ? 'Tamil' : '';
     if (lang && !s.edited.has('language')) setField('language', lang);
-    if (r.warnings.length && !s.edited.has('warnings')) setField('warnings', r.warnings.map(cap).join(', '));
-    if (r.pharmacy) { /* a spoken pharmacy number belongs to settings; ignored here */ }
+    const warnings = ai?.warnings?.length ? ai.warnings : rules.warnings;
+    if (warnings.length && !s.edited.has('warnings')) setField('warnings', warnings.map(cap).join(', '));
     // A guardian said by name only ("Son Ravi") is added too; CareRing then asks for the number.
-    const fam = pt.family.relation ? pt.family : (m => m && { relation: m[1].toLowerCase(), name: m[2], phone: '' })(text.match(/\b(son|daughter|husband|wife|brother|sister|caretaker)\s+([A-Z][a-z]+)/i));
-    if (fam && !s.guardians.length) { s.guardians.push({ ...blankGuardian(), name: fam.name ? cap(fam.name) : '', relation: fam.relation, number: fam.phone }); drawGuardians(); }
-    if (r.medicines.length) {
-      s.meds = r.medicines.map(m => {
-        const sos = new RegExp(`\\b${m.name}\\b[^,.;]*\\bSOS\\b`, 'i').test(text);
-        return { brand: m.name, strength: m.strength, colour: m.colour || colourFor(m.name), shape: m.shape || shapeFor(m.name), qty: 1, times: sos ? [] : m.times, food: m.food,
-          days: m.days || '', sos: sos ? { maxPerDay: '', reason: '' } : null, critical: false, unsure: sos ? m.uncertain.filter(u => u !== 'times') : m.uncertain };
-      });
-      drawMeds();
-    }
-    if (!quiet) $('#readNote').textContent = r.medicines.length ? `Read ${r.medicines.length} medicine${r.medicines.length > 1 ? 's' : ''}. Check anything yellow.` : 'No medicine heard yet.';
+    const fam = pt.family?.relation ? pt.family : (m => m && { relation: m[1].toLowerCase(), name: m[2], phone: '' })(text.match(/\b(son|daughter|husband|wife|brother|sister|caretaker)\s+([A-Z][a-z]+)/i));
+    if (fam && !s.guardians.length) { s.guardians.push({ ...blankGuardian(), name: fam.name ? cap(fam.name) : '', relation: fam.relation, number: fam.phone || '' }); drawGuardians(); }
+    const base = ai?.medicines?.length ? ai.medicines : rules.medicines;
+    const cards = base.map(m => {
+      const rm = rules.medicines.find(x => skeleton(x.name) === skeleton(m.name)); // the rules' reading of the same tablet
+      const sos = new RegExp(`\\b${m.name.replace(/[^\w ]/g, '')}\\b[^,.;]*\\bSOS\\b`, 'i').test(text);
+      const unsure = (m.uncertain ?? rm?.uncertain ?? []).filter(u => !(sos && u === 'times'));
+      return { brand: m.name, strength: m.strength || rm?.strength || '', colour: m.colour || rm?.colour || colourFor(m.name), shape: m.shape || rm?.shape || shapeFor(m.name), qty: 1,
+        times: sos ? [] : m.times?.length ? m.times : rm?.times ?? [], food: m.food !== 'any' ? m.food : rm?.food ?? 'any', days: m.days || rm?.days || '',
+        sos: sos ? { maxPerDay: '', reason: '' } : null, critical: false, unsure };
+    });
+    let added = cards.length;
+    if (s.medsEdited) { // keep the doctor's edited cards; only add medicines that are not on the list yet
+      const have = new Set(s.meds.map(m => skeleton(m.brand)));
+      const fresh = cards.filter(c => !have.has(skeleton(c.brand)));
+      s.meds.push(...fresh); added = fresh.length;
+    } else if (cards.length) s.meds = cards;
+    if (cards.length) drawMeds();
+    const by = ai ? `Read by ${ai.source ?? 'AI'}` : 'Read by the offline rules';
+    $('#readNote').textContent = !cards.length ? `${by}: no medicine heard yet.` : s.medsEdited ? `${by}. Your edited cards were kept${added ? `; ${added} new medicine${added > 1 ? 's' : ''} added` : ''}.` : `${by}: ${cards.length} medicine${cards.length > 1 ? 's' : ''}. Check anything yellow.`;
     lookup(); update();
   }
 
@@ -169,6 +196,7 @@ export async function render(el) {
     return [...new Set(need)];
   }
   function update() {
+    saveDraft();
     const c = checks();
     $('#checks').innerHTML = c.length ? `<section class="checks" aria-live="polite"><h2>${icon('alert')} Things to double-check</h2><ul>${c.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="tiny" style="margin:8px 0 0;color:#6b4600">CareRing never changes a medicine on its own; it only points.</p></section>` : '';
     const need = missing();
@@ -219,7 +247,7 @@ export async function render(el) {
   });
   async function askMissing() {
     const ask = $('#ask');
-    for (let round = 0; round < 4; round++) {
+    for (let round = 0; round < 4 && alive; round++) {
       let q, apply;
       if (!/^[6-9]\d{9}$/.test(s.p.phone)) { q = 'What is the patient\'s mobile number?'; apply = a => { const d = spokenDigits(a).replace(/\D/g, '').slice(-10); if (d) setField('phone', d); }; }
       else if (!s.p.language) { q = 'Should the calls be in Tamil, Hindi or English?'; apply = a => { const l = /hindi/i.test(a) ? 'Hindi' : /english/i.test(a) ? 'English' : /tamil/i.test(a) ? 'Tamil' : ''; if (l) setField('language', l); }; }
@@ -235,7 +263,7 @@ export async function render(el) {
       ask.hidden = false; ask.innerHTML = `${icon('speaker')} ${esc(q)}`;
       await say(q);
       const a = await listenOnce();
-      if (!a) break;
+      if (!a || !alive) break;
       ask.innerHTML = `${icon('mic')} “${esc(a)}”`;
       apply(a); lookup(); update();
     }
@@ -252,21 +280,22 @@ export async function render(el) {
       for (let i = e.resultIndex; i < e.results.length; i++) e.results[i].isFinal ? (finalText += ` ${e.results[i][0].transcript}`) : (interim += e.results[i][0].transcript);
       $('#dict').value = `${base} ${finalText} ${interim}`.trim();
     };
-    rec.onend = () => { rec = null; b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Start speaking'); read($('#dict').value); askMissing(); };
+    rec.onend = () => { rec = null; b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', 'Start speaking'); read($('#dict').value).then(() => { if (alive) askMissing(); }); }; // ask for what is missing once the reading is in
     rec.onerror = e => { if (e.error === 'not-allowed') toast('Allow the microphone, or dictate into the box with Wispr Flow.', 'err'); };
     b.setAttribute('aria-pressed', 'true'); b.setAttribute('aria-label', 'Stop speaking');
     rec.start();
   });
 
   // ---------- events ----------
-  $('#sample').addEventListener('click', () => { $('#dict').value = SAMPLE; s.edited.clear(); read(SAMPLE); });
+  $('#sample').addEventListener('click', () => { $('#dict').value = SAMPLE; s.edited.clear(); s.medsEdited = false; read(SAMPLE); });
   $('#read').addEventListener('click', () => read($('#dict').value));
-  $('#dict').addEventListener('change', () => read($('#dict').value, { quiet: true }));
+  $('#dict').addEventListener('input', () => saveDraft());
   el.addEventListener('input', e => {
     const t = e.target;
     if (t.dataset.p) { s.p[t.dataset.p] = t.type === 'checkbox' ? t.checked : t.value.trim() === '' ? '' : t.value; s.edited.add(t.dataset.p); if (t.dataset.p === 'phone') { t.value = t.value.replace(/\D/g, ''); s.p.phone = t.value; lookup(); } if (t.dataset.p === 'name') { lastLookup = ''; lookup(); } }
     const card = t.closest('[data-med]');
     if (card) {
+      s.medsEdited = true;
       const m = s.meds[card.dataset.med];
       if (t.dataset.m) { m[t.dataset.m] = t.dataset.m === 'qty' ? Number(t.value) : t.value; m.unsure = m.unsure.filter(f => f !== (t.dataset.m === 'brand' ? 'name' : t.dataset.m)); t.classList.remove('unsure');
         if (['colour', 'shape', 'brand'].includes(t.dataset.m)) { const head = card.querySelector('.med-head'); head.firstElementChild.outerHTML = m.colour && m.shape ? pill(m) : '<span class="chip b-not_yet">Look?</span>'; head.querySelector('.name').textContent = `${cap(m.colour)} ${m.shape}${m.colour || m.shape ? ', ' : ''}${m.brand}`; } }
@@ -282,6 +311,7 @@ export async function render(el) {
     const t = e.target.closest('button');
     if (!t) return;
     const card = t.closest('[data-med]'), m = card && s.meds[card.dataset.med];
+    if (card || t.id === 'addMed') s.medsEdited = true;
     if (t.dataset.time) { m.times = m.times.includes(t.dataset.time) ? m.times.filter(x => x !== t.dataset.time) : [...m.times, t.dataset.time]; m.unsure = m.unsure.filter(f => f !== 'times'); drawMeds(); }
     else if (t.dataset.flag === 'sos') { m.sos = m.sos ? null : { maxPerDay: '', reason: '' }; m.times = m.sos ? [] : ['morning']; drawMeds(); }
     else if (t.dataset.flag === 'critical') { m.critical = !m.critical; drawMeds(); }
@@ -290,6 +320,7 @@ export async function render(el) {
     else if (t.dataset.repeat) { const x = s.lookup.find(p => p.id === t.dataset.repeat); s.meds = x.lastPrescription.medicines.map(({ id, dispense, prescribedBrand, ...rest }) => ({ ...rest, unsure: [] })); drawMeds(); toast(`Copied ${x.name}'s last prescription`); }
     else if (t.id === 'addMed') { s.meds.push(blankMed()); drawMeds(); }
     else if (t.id === 'byHand') { reveal(); $('#rest').scrollIntoView({ behavior: 'smooth' }); return; }
+    else if (t.id === 'startOver') { clearDraft(); location.hash = `#/new?n=${Date.now()}`; return; }
     else if (t.id === 'addGuardian') { s.guardians.push(blankGuardian()); drawGuardians(); }
     else if (t.id === 'approve') return approve();
     else return;
@@ -306,6 +337,7 @@ export async function render(el) {
         guardians: s.guardians.map(g => ({ name: g.name, relation: g.relation, phone: `${g.cc}${g.number}`, channel: g.channel, email: g.email || undefined, timeZone: CC[g.cc][1] })),
       };
       const r = await api('/prescriptions', { method: 'POST', body });
+      alive = false; clearDraft(); // sent: the next prescription starts empty
       el.innerHTML = `<div class="page narrow"><div class="glass card rise" style="padding:28px;text-align:center">
         <span class="chip b-took" style="font-size:14px">${icon('check')} Approved</span><h1 style="margin-top:10px">Sent for ${esc(r.name)}</h1>
         <ul class="done-list">
@@ -321,6 +353,15 @@ export async function render(el) {
     } catch (e) { fail(e); b.disabled = false; b.innerHTML = `${icon('check')} Approve and send`; }
   }
 
+  // The unsent prescription stays until it is approved or the doctor starts over (leaving the screen keeps it).
+  const draft = (() => { try { const d = JSON.parse(localStorage.getItem(DRAFT)); return d && Date.now() - d.at < 12 * 3600_000 ? d : null; } catch { return null; } })();
+  if (draft && !new URLSearchParams(location.hash.split('?')[1] ?? '').get('pid')) {
+    for (const [k, v] of Object.entries(draft.p ?? {})) setField(k, v);
+    Object.assign(s, { meds: draft.meds ?? [], guardians: draft.guardians ?? [], pharmacy: draft.pharmacy ?? s.pharmacy, consent: Boolean(draft.consent), medsEdited: Boolean(draft.medsEdited), edited: new Set(draft.edited ?? []) });
+    $('#dict').value = draft.dict ?? ''; $('#consent').checked = s.consent;
+    if (s.meds.length || s.p.name) reveal();
+    $('#readNote').textContent = 'Your unsent prescription is back where you left it.';
+  }
   drawMeds(); drawGuardians(); update();
   el.addEventListener('click', e => { if (e.target.closest('#nextPatient')) location.hash = `#/new?n=${Date.now()}`; }); // the router builds a fresh form; no full page reload
   // "Change by voice" from a patient page: start from their details and current tablets.
@@ -332,5 +373,5 @@ export async function render(el) {
     $('#readNote').textContent = `Editing ${p.name}'s prescription. Speak the change, or edit the cards.`;
     drawMeds(); drawGuardians(); lookup(); update();
   }).catch(fail);
-  return () => { rec?.abort?.(); if ('speechSynthesis' in window) speechSynthesis.cancel(); };
+  return () => { alive = false; rec?.abort?.(); if ('speechSynthesis' in window) speechSynthesis.cancel(); };
 }
