@@ -495,7 +495,14 @@ const TPL = {
   tryAgain: () => ['இன்னொரு தடவை சொல்லுங்க.', 'एक बार फिर बताइए।', 'Please tell me once more.'],
   teachFail: c => [`பரவாயில்ல ${honour(c.p)}, உங்க வீட்டுல இருக்கவங்க கிட்டயும் doctor கிட்டயும் சொல்றேன், அவங்க திரும்ப சொல்லுவாங்க.`, 'कोई बात नहीं जी, मैं आपके घरवालों और डॉक्टर को बता दूँगी, वो फिर से समझा देंगे।', 'No problem, I will tell your family and the doctor; they will go over it with you again.'],
   close: c => [`சரிங்க ${honour(c.p)}, thanks. tablet time-க்கு நானே call பண்றேன். doubt இருந்தா அப்போ கேளுங்க.`, 'ठीक है जी, थैंक यू। दवाई के टाइम पर मैं ख़ुद call करूँगी। कोई डाउट हो तो तब पूछ लीजिए।', "Thank you. I'll call you at each tablet time; ask me any doubt then."],
-  doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} tablet time ஆச்சு. ${looks('ta', c.meds)}, போட்டீங்களா?`, `${c.p.name} जी, ${HI_SLOT[c.slot]} की दवाई का टाइम हो गया। ${looks('hi', c.meds)}, ले ली?`, `It's your ${c.slot} tablet time: the ${looks('en', c.meds)}. Have you taken them?`],
+  // A dose call opens like a person would: hello, who is calling and why, then one gentle question.
+  doseHello: c => (c.retry
+    ? [`Hello ${honour(c.p)}, ${c.doctor} clinic-ல இருந்து திரும்ப call பண்றேன். ${TA_SLOT[c.slot]} tablets பத்தி கேக்க தான்.`, `Hello ${c.p.name} जी, ${c.doctor} के clinic से फिर से call किया है, ${c.slot} की tablets के लिए।`, `Hello ${c.p.name}, it's ${c.doctor}'s clinic again, about your ${c.slot} tablets.`]
+    : [`Hello ${c.p.name} ${honour(c.p)}, நான் ${c.doctor} clinic-ல இருந்து பேசுறேன். உங்க ${TA_SLOT[c.slot]} tablets reminder-க்காக call பண்ணேன்.`, `Hello ${c.p.name} जी, मैं ${c.doctor} के clinic से बोल रही हूँ। आपकी ${c.slot} की tablets के reminder के लिए call किया है।`, `Hello ${c.p.name}, this is ${c.doctor}'s clinic. I'm calling about your ${c.slot} tablets.`]),
+  doseQuestion: c => (c.retry
+    ? [`இப்போ ${looks('ta', c.meds)} எடுத்துக்கிட்டீங்களா?`, `अब ${looks('hi', c.meds)} ले लीं?`, `Have you taken the ${looks('en', c.meds)} now?`]
+    : [`${looks('ta', c.meds)}${c.meds.length > 1 ? ', ரெண்டும்' : ''} எடுத்துக்கிட்டீங்களா?`, `${looks('hi', c.meds)}${c.meds.length > 1 ? ', दोनों' : ''} ले लीं?`, `Have you taken the ${looks('en', c.meds)}?`]),
+  doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} tablets: ${looks('ta', c.meds)}. எடுத்துக்கிட்டீங்களா?`, `${c.p.name} जी, ${c.slot} की tablets: ${looks('hi', c.meds)}। ले लीं?`, `Your ${c.slot} tablets: the ${looks('en', c.meds)}. Have you taken them?`],
   doseThanks: c => [`Super ${honour(c.p)}, ${looks('ta', c.meds)} போட்டாச்சு. thanks.`, `बढ़िया जी, ${looks('hi', c.meds)} ले ली। थैंक यू।`, `Great, you took the ${looks('en', c.meds)}. Thank you.`],
   doseConfirm: c => [`${looks('ta', c.meds)} போட்டீங்க, சரியா ${honour(c.p)}?`, `${looks('hi', c.meds)} ले ली, सही है जी?`, `You took the ${looks('en', c.meds)}, right?`],
   doseLater: c => [`சரி ${honour(c.p)}, half an hour கழிச்சு call பண்றேன்.`, 'ठीक है जी, half an hour बाद फिर call करूँगी।', "Okay, I'll call you again in half an hour."],
@@ -549,7 +556,7 @@ const TPL = {
   thisCall: c => (c.n ? [`${TA_SPOKEN[c.slot]} tablets-க்கு தான் ${honour(c.p)}. மத்த time-க்கு அப்போ தனியா call பண்றேன்.`, `${c.slot} की tablets के लिए ही ${honour(c.p)}। बाकी time के लिए तब अलग से call करूँगी।`, `Only the ${c.slot} tablets, ${c.p.name}. I'll call separately for the other times.`]
     : [`இது ${TA_SLOT[c.slot]} tablets-க்கான call ${honour(c.p)}. இப்போ ${looks('ta', c.meds)}.`, `यह ${HI_SLOT[c.slot]} की tablets की call है ${honour(c.p)}। अभी ${looks('hi', c.meds)}।`, `This call is for your ${c.slot} tablets: the ${looks('en', c.meds)}.`]),
   helpNow: c => [`பரவாயில்ல ${honour(c.p)}. இப்போ போட்டுக்கலாமா? நான் line-லயே இருக்கேன்.`, 'कोई बात नहीं जी। अभी ले लेंगे? मैं लाइन पर ही हूँ।', "No problem. Can you take them now? I'll stay on the line."],
-  helpWait: c => [`சரி ${honour(c.p)}, இப்போ போட்டுட்டு சொல்லுங்க. நான் line-ல இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
+  helpWait: c => [`சரி ${honour(c.p)}, இப்போ எடுத்துக்கோங்க. நான் line-லயே இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
   helpDone: c => [`Super ${honour(c.p)}, இப்போ எல்லா tablets-உம் போட்டாச்சு. thanks.`, 'बढ़िया जी, अब सब दवाई ले ली। थैंक यू।', 'Great, now all the tablets are taken. Thank you.'],
   rightShort: c => [`சரி ${honour(c.p)}.`, 'सही जी।', 'Right.'],
   fixMed: c => [`இல்ல ${honour(c.p)}. ${medText('ta', c.med)}`, `नहीं जी। ${medText('hi', c.med)}`, `Not quite. ${medEn(c.med)}`],

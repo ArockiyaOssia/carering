@@ -81,7 +81,7 @@ const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'the
 // in English letters (the voice reads mixed script, and speech-to-text writes these words in English too).
 const CODEMIX = {
   Tamil: {
-    good: ['சார், morning tablets போட்டீங்களா?', 'White tablet-ஐ after food போடுங்க.', 'பரவாயில்ல சார், half an hour கழிச்சு call பண்றேன்.', 'Yellow ஒண்ணு மட்டும் தான் பாக்கியா?', 'ஆமா சார், நல்லா கேக்குது.'],
+    good: ['சார், morning tablets எடுத்துக்கிட்டீங்களா?', 'White tablet-ஐ after food எடுத்துக்கோங்க.', 'பரவாயில்ல சார், half an hour கழிச்சு call பண்றேன்.', 'Yellow ஒண்ணு மட்டும் தான் பாக்கியா?', 'ஆமா சார், நல்லா கேக்குது.'],
     bad: ['வணக்கம் ஐயா, காலை மாத்திரை போட்டீர்களா?', 'வெள்ளை நிற மாத்திரையை உணவுக்குப் பின் உட்கொள்ளுங்கள்.', 'அரை மணி நேரம் கழித்து அழைக்கிறேன்.'],
     words: 'tablet, white, yellow, pink, red, colour, round, oval, morning, afternoon, night, after food, before food, sugar, BP, doctor, clinic, call, time, OK, problem, doubt, half an hour, thanks, wait, report, scan, test, strip, check',
     avoid: 'மாத்திரை, வணக்கம், ஐயா, அம்மா (for the patient), உட்கொள்ளுங்கள், உணவுக்குப் பின், மருந்தை, தயவு செய்து, மன்னிக்கவும், நிற, அழைக்கிறேன், கூப்பிடுறேன், அரை மணி நேரம், காலை வணக்கம், -ீர்கள் endings',

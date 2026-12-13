@@ -15,7 +15,7 @@ export function startCall({ type, p, slot = null, retry = false, answer = null, 
   return { type, p: { ...p }, home: p.lang, slot, retry, answer, intro, meds, phase: 'new', i: 0, fixed: false, wrong: [], misses: 0, repeats: 0, silences: 0, infos: 0, chats: 0, questions: 0, flag: null, history: [], lastText: '' };
 }
 
-const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, ...ctx });
+const lineFor = (s, key, ctx = {}, lang = s.p.lang) => line(lang, key, { p: s.p, doctor: s.p.doctor, slot: s.slot, meds: s.meds, retry: s.retry, ...ctx });
 
 // What happens when nobody picks up, twice.
 export function noAnswer(s) {
@@ -322,7 +322,7 @@ export function step(s, input) {
       return listen('qa', 'qa', { label: 'question' });
     }
     if (s.type === 'doubt') { add('doubtOpen'); return listen('qa', 'doubt', { label: 'question', timeout: 15 }); }
-    add('doseAsk'); s.asked = 1;
+    add('doseHello', { retry: s.retry }); add('doseQuestion', { retry: s.retry }); s.asked = 1; // hello and why first, never straight into the question
     return listen('dose', 'dose');
   }
 
@@ -453,7 +453,7 @@ export function allLines(s) {
   const keys = s.type === 'explain'
     ? ['greet', 'intro', 'langSet', 'rightShort', 'anyDoubt', 'anyMore', 'close', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
     : s.type === 'answer' ? ['greet', s.answer?.report ? 'reportSays' : 'doctorSays', 'anyDoubt', 'anyMore', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'noise']
-    : ['doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose', 'nowTablets', 'doseAskAgain', 'canHear', 'scheduleAll', 'nowTabletsShort', 'isItThis', 'helpWaitShort', 'thisCall', 'timeNow', 'nextCall'];
+    : ['doseHello', 'doseQuestion', 'doseAsk', 'doseThanks', 'doseConfirm', 'doseLater', 'noise', 'keypad', 'bye', 'otherPerson', 'silence', 'redAction', 'endEarly', 'helpWait', 'helpDone', 'anyMore', 'helpNow', 'optOut', 'doseAskFamily', 'doseThanksFamily', 'doubleDose', 'nowTablets', 'doseAskAgain', 'canHear', 'scheduleAll', 'nowTabletsShort', 'isItThis', 'helpWaitShort', 'thisCall', 'timeNow', 'nextCall'];
   const lines = keys.map(k => lineFor(s, k));
   if (s.type === 'answer' && s.answer?.text) lines.push({ text: s.answer.text, en: s.answer.en, lang: s.answer.lang });
   if (s.type === 'explain') {
