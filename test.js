@@ -96,7 +96,7 @@ assert.equal(call.phase, 'flagConfirm'); // negated red flag: ask, don't alarm
 step(call, sp('இல்ல'));
 assert.equal(call.phase, 'dose');
 assert.match(run(dose(), [sp('thalai suthuthu')]).end, /RED FLAG/);
-assert.deepEqual(slim(run(dose({ retry: true }), [sp('innum illa')]).effects), [{ kind: 'dose', status: 'missed' }]);
+assert.deepEqual(slim(run(dose({ retry: true }), [sp('innum illa'), sp('illa')]).effects), [{ kind: 'dose', status: 'missed' }]); // a call-back offers help once, then a "no" is a miss
 
 // Explain call: language first, then one tablet at a time, then doubts.
 call = startCall({ type: 'explain', p: saroja });
@@ -163,7 +163,7 @@ const { infoRequest } = await import('./public/core.js');
 assert.deepEqual(['Glycomet spelling sollunga', 'பேர் புரியல', 'कौन सी गोली है?', 'eduthutten'].map(infoRequest), ['spell', 'describe', 'describe', null]);
 call = dose();
 out = run(call, [sp('வெள்ளை மாத்திரை ஸ்பெல்லிங் சொல்லுங்க')]);
-assert.ok(out.say[0].text.includes('G, L, Y, C, O, M, E, T') && out.say.at(-1).text.includes('போட்டீங்களா') && out.say.at(-1).text.includes('வெள்ளை கலர் Glycomet'), JSON.stringify(out.say));
+assert.ok(out.say[0].text.includes('G, L, Y, C, O, M, E, T') && /போட்ட?ீங்களா|போட்டாச்சா/.test(out.say.at(-1).text) && out.say.at(-1).text.endsWith('?'), JSON.stringify(out.say)); // asked again, short
 assert.equal(call.phase, 'dose');
 out = run(dose(), [sp('peru puriyala')]);
 assert.equal(out.say.length, 3); // both morning tablets described, then the question again
@@ -306,6 +306,33 @@ assert.ok(!store.summaryDue());
   assert.ok(o.effects.some(e => e.kind === 'ticket' && /skip/.test(e.question)));
   c = begin(); o = step(c, { type: 'llm', intent: 'answered', reply: 'x', doctor_question: 'N/A' });
   assert.ok(!o.effects.some(e => e.kind === 'ticket'));
+}
+
+// Real-call findings (13 Dec, 13:08 and 13:10): tablet questions from the prescription, short repeats, nothing lost.
+{
+  const { startCall, step } = await import('./public/flows.js');
+  const jeeva = { ...saroja, name: 'Jeeva', gender: 'M', langConfirmed: true, plan: { medicines: [
+    { name: 'Glycomet', strength: '500 mg', times: ['morning', 'night'], food: 'after', days: 30, colour: 'white', shape: 'round' },
+    { name: 'Telma', strength: '40 mg', times: ['morning'], food: 'any', days: 30, colour: 'yellow', shape: 'oval' },
+    { name: 'Atorva', strength: '10 mg', times: ['night'], food: 'any', days: 30, colour: 'pink', shape: 'round' }], warnings: [] } };
+  const c = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(c, { type: 'start' });
+  let o = step(c, sp('நான் பேசுறது கேக்குதா?'));
+  assert.ok(/நல்லா கேக்குது/.test(o.say[0].text) && o.say.length === 2 && o.say[1].text.length < 40, 'yes I hear you, then a short question, not the full list again');
+  o = step(c, sp('எனக்கு என்ன மாத்திரை போடணும்னு தெரியல, help பண்றீங்களா?'));
+  assert.ok(o.say.some(l => /Glycomet/.test(l.text) && /Telma/.test(l.text) && /Atorva .*வேண்டாம்/.test(l.text)), 'both morning tablets, and the night one "not now"');
+  o = step(c, sp('எந்த color?'));
+  assert.ok(o.say[0].text.length < 60, 'the second time is short');
+  o = step(c, sp('White color-ஆ?'));
+  assert.match(o.say[0].text, /^ஆமா.*வெள்ளை.*அதோட மஞ்சள்/);
+  const w = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(w, { type: 'start' });
+  assert.ok(step(w, sp('மஞ்சள் எதுக்கு குடுத்திருக்காங்க?')).llm, '"why the yellow one?" is a real question for the model, not "is it this one?"');
+  o = step(c, sp('போட்டுட்டேன்'));
+  assert.equal(c.phase, 'closing');
+  o = step(c, sp('நைட்டுக்கு எது?'));
+  assert.ok(/நைட்: .*Glycomet.*Atorva/.test(o.say[0].text), 'night = white Glycomet AND pink Atorva (the model said only pink)');
+  o = step(c, sp('நாளைக்கு என்ன மாத்திரை போடணும்?'));
+  o = step(c, sp('சரி, அவ்வளவு தான்'));
+  assert.ok(/taken/.test(o.end) && o.effects.some(e => e.kind === 'dose' && e.status === 'taken'), 'a schedule question at the close keeps the confirmed dose');
 }
 
 // ---------- per-tablet doses and the family dashboard ----------

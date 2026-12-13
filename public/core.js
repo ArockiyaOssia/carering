@@ -292,6 +292,15 @@ const SIGNALS = {
   later: ['அப்புறம் போடறேன்', 'அப்புறமா', 'வீட்டுக்கு போய்', 'வெளிய இருக்கேன்', 'வெளியே இருக்கேன்', 'மார்க்கெட்ல', 'கோயில்ல', 'later', 'not at home', 'outside now', 'बाद में', 'बाहर हूँ', 'घर जाकर'],
   // Cannot find a tablet ("மஞ்சள் கிடைக்கல"): describe it by look; still not found, it may be a substitute: the doctor hears.
   notFound: ['கிடைக்கல', 'கிடைக்கலை', 'காணோம்', 'காணல', 'இல்லையே', "can't find", 'cannot find', "couldn't find", 'not there', 'not finding', 'मिल नहीं', 'नहीं मिल', 'नहीं मिली', 'kidaikala', 'kaanom'],
+  // "Which tablet do I take now?": answered from the prescription by rule, never by the model (it once left a tablet out).
+  which: ['என்ன மாத்திரை போடணும்', 'எந்த மாத்திரை', 'எது போடணும்', 'எதை போடணும்', 'help பண்ணுங்க', 'help பண்றீங்களா', 'ஹெல்ப்', 'எந்த color', 'எந்த கலர்', 'என்ன color', 'என்ன கலர்',
+    'which tablet', 'what tablet', 'which one', 'which colour', 'which color', 'what colour', 'what color', 'help me', 'कौन सी', 'कौनसी', 'कौन सा', 'मदद', 'enna maathirai', 'endha maathirai'],
+  // "Can you hear me?": say yes first.
+  hear: ['கேக்குதா', 'கேட்குதா', 'கேக்கறீங்களா', 'can you hear', 'are you there', 'hello hello', 'सुनाई दे रहा', 'सुन रहे', 'sunai de raha', 'kekkutha'],
+  // "I'm going to take it now": wait on the line.
+  goingTo: ['போட போறேன்', 'போடப்போறேன்', 'இப்போ போடறேன்', 'இப்போ போடுறேன்', 'எடுக்கப்போறேன்', 'going to take', 'taking it now', "i'll take it now", 'will take now', 'अभी लेता', 'अभी लेती', 'ले रहा हूँ', 'ले रही हूँ'],
+  // Another time than now ("tomorrow", "at night"): the whole schedule, not just this time's tablets.
+  otherTime: ['நாளைக்கு', 'நைட்டுக்கு', 'நைட் என்ன', 'ராத்திரிக்கு', 'மதியம் என்ன', 'tomorrow', 'at night', 'in the night', 'kal ', 'कल', 'रात को', 'रात में'],
   // Did not hear: say it again, no LLM round trip.
   repeat: ['கேக்கல', 'கேட்கல', 'என்ன சொன்னீங்க', 'திரும்ப சொல்லுங்க', 'சத்தமா', 'மறுபடியும் சொல்லுங்க', 'pardon', 'say again', 'say that again', "can't hear", 'cannot hear', 'what did you say', 'सुनाई नहीं', 'फिर से बोल', 'क्या बोला', 'दोबारा'],
 };
@@ -419,10 +428,10 @@ export function classifyDoubt(text, meds) {
 // ---------- what the agent says ----------
 
 const sortSlots = times => SLOTS.filter(s => times.includes(s));
-const TA_UM = { morning: 'காலையும்', afternoon: 'மதியமும்', night: 'ராத்திரியும்' };
-const TA_ONLY = { morning: 'காலையில மட்டும்', afternoon: 'மதியம் மட்டும்', night: 'ராத்திரி மட்டும்' };
-const TA_SLOT = { morning: 'காலை', afternoon: 'மதியம்', night: 'ராத்திரி' };
-const TA_SPOKEN = { morning: 'காலையில', afternoon: 'மதியம்', night: 'ராத்திரி' };
+const TA_UM = { morning: 'காலையும்', afternoon: 'மதியமும்', night: 'நைட்டும்' };
+const TA_ONLY = { morning: 'காலையில மட்டும்', afternoon: 'மதியம் மட்டும்', night: 'நைட் மட்டும்' };
+const TA_SLOT = { morning: 'காலை', afternoon: 'மதியம்', night: 'நைட்' };
+const TA_SPOKEN = { morning: 'காலையில', afternoon: 'மதியம்', night: 'நைட்' };
 const HI_SLOT = { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' };
 const TA_FOOD = { after: 'சாப்பிட்ட அப்புறம்', before: 'சாப்பிடுறதுக்கு முன்னாடி', any: '' };
 const HI_FOOD = { after: 'खाने के बाद', before: 'खाने से पहले', any: '' };
@@ -480,16 +489,16 @@ const TPL = {
   fix: () => ['ஒரு சின்ன மாற்றம்.', 'एक छोटी सी बात।', 'One small thing.'],
   tryAgain: () => ['இன்னொரு தடவை சொல்லுங்க.', 'एक बार फिर बताइए।', 'Please tell me once more.'],
   teachFail: c => [`பரவாயில்ல ${honour(c.p)}, உங்க வீட்டுல இருக்கவங்க கிட்டயும் டாக்டர் கிட்டயும் சொல்றேன், அவங்க திரும்ப சொல்லுவாங்க.`, 'कोई बात नहीं जी, मैं आपके घरवालों और डॉक्टर को बता दूँगी, वो फिर से समझा देंगे।', 'No problem, I will tell your family and the doctor; they will go over it with you again.'],
-  close: c => [`சரிங்க ${honour(c.p)}, தேங்க்ஸ். மாத்திரை டைம்க்கு நானே கூப்பிடுவேன். டவுட் இருந்தா அப்போ கேளுங்க.`, 'ठीक है जी, थैंक यू। दवाई के टाइम पर मैं ख़ुद फ़ोन करूँगी। कोई डाउट हो तो तब पूछ लीजिए।', "Thank you. I'll call you at each tablet time; ask me any doubt then."],
+  close: c => [`சரிங்க ${honour(c.p)}, தேங்க்ஸ். மாத்திரை டைம்க்கு நானே கால் பண்றேன். டவுட் இருந்தா அப்போ கேளுங்க.`, 'ठीक है जी, थैंक यू। दवाई के टाइम पर मैं ख़ुद फ़ोन करूँगी। कोई डाउट हो तो तब पूछ लीजिए।', "Thank you. I'll call you at each tablet time; ask me any doubt then."],
   doseAsk: c => [`${honour(c.p)}, ${TA_SLOT[c.slot]} மாத்திரை டைம் ஆச்சு. ${looks('ta', c.meds)}, போட்டீங்களா?`, `${c.p.name} जी, ${HI_SLOT[c.slot]} की दवाई का टाइम हो गया। ${looks('hi', c.meds)}, ले ली?`, `It's your ${c.slot} tablet time: the ${looks('en', c.meds)}. Have you taken them?`],
   doseThanks: c => [`சூப்பர் ${honour(c.p)}, ${looks('ta', c.meds)} போட்டாச்சு. தேங்க்ஸ்.`, `बढ़िया जी, ${looks('hi', c.meds)} ले ली। थैंक यू।`, `Great, you took the ${looks('en', c.meds)}. Thank you.`],
   doseConfirm: c => [`${looks('ta', c.meds)} போட்டீங்க, சரியா ${honour(c.p)}?`, `${looks('hi', c.meds)} ले ली, सही है जी?`, `You took the ${looks('en', c.meds)}, right?`],
-  doseLater: c => [`சரி ${honour(c.p)}, அரை மணி கழிச்சு கூப்பிடுறேன்.`, 'ठीक है जी, आधे घंटे बाद फिर फ़ोन करूँगी।', "Okay, I'll call again in 30 minutes."],
+  doseLater: c => [`சரி ${honour(c.p)}, half an hour கழிச்சு கால் பண்றேன்.`, 'ठीक है जी, half an hour बाद फिर call करूँगी।', "Okay, I'll call you again in half an hour."],
   noise: () => ['கொஞ்சம் சத்தம் அதிகமா இருக்கு, திரும்ப சொல்லுங்க.', 'आवाज़ साफ़ नहीं आई, फिर से बोलिए।', "It's a bit noisy, please say that again."],
   keypad: c => [`${honour(c.p)}, மாத்திரை போட்டீங்களா? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'जी, दवाई ले ली? बस हाँ या ना बोलिए।', 'Have you taken them? Just say yes or no.'],
   yesNo: c => [`${honour(c.p)}, மாத்திரை போட்டீங்களா? ஆமா, இல்லன்னு மட்டும் சொல்லுங்க.`, 'जी, दवाई ले ली? बस हाँ या ना बोलिए।', 'Have you taken them? Just say yes or no.'],
   silence: c => [`${honour(c.p)}, கேக்குதா?`, 'जी, आवाज़ आ रही है?', 'Can you hear me?'],
-  otherPerson: c => [`பரவாயில்ல. ${c.p.name} ${honour(c.p)} கிட்ட டாக்டர் கிளினிக்ல இருந்து கூப்டாங்கன்னு சொல்லுங்க. அரை மணி கழிச்சு கூப்பிடுறேன்.`, `कोई बात नहीं। ${c.p.name} जी को बताइए कि डॉक्टर के क्लिनिक से फ़ोन आया था। आधे घंटे बाद फिर करूँगी।`, `No problem. Please tell ${c.p.name} the doctor's clinic called. I'll call back in 30 minutes.`],
+  otherPerson: c => [`பரவாயில்ல. ${c.p.name} ${honour(c.p)} கிட்ட டாக்டர் கிளினிக்ல இருந்து கூப்டாங்கன்னு சொல்லுங்க. half an hour கழிச்சு கால் பண்றேன்.`, `कोई बात नहीं। ${c.p.name} जी को बताइए कि डॉक्टर के क्लिनिक से फ़ोन आया था। आधे घंटे बाद फिर करूँगी।`, `No problem. Please tell ${c.p.name} the doctor's clinic called. I'll call back in 30 minutes.`],
   flagConfirm: c => [TA_FLAG[c.flag], HI_FLAG[c.flag], EN_FLAG[c.flag]],
   redAction: () => ['உடனே ஹாஸ்பிட்டலுக்கு போங்க, இல்லனா 108-க்கு கூப்பிடுங்க. உங்க வீட்டுக்கும் தகவல் சொல்றேன்.', 'तुरंत अस्पताल जाइए या 108 पर फ़ोन कीजिए। मैं आपके घरवालों को भी बता रही हूँ।', "Go to hospital now or call 108. I'm informing your family too."],
   doubtOpen: c => [`சொல்லுங்க ${honour(c.p)}, என்ன டவுட்?`, 'बोलिए जी, क्या डाउट है?', "Tell me, what's your doubt?"],
@@ -506,8 +515,23 @@ const TPL = {
   checkMed: c => [`${tabletWord('ta', c.med)}, ${c.med.name}, எப்போ சாப்பிடுவீங்க ${honour(c.p)}?`, `${tabletWord('hi', c.med)}, ${c.med.name}, कब लेंगे जी?`, `When will you take the ${tabletWord('en', c.med)}, ${c.med.name}?`],
   doseAskFamily: c => [`${honour(c.p)}, ${c.p.name} அவங்க ${TA_SLOT[c.slot]} மாத்திரை போட்டாங்களா? ${looks('ta', c.meds)}.`, `${honour(c.p)}, क्या ${c.p.name} जी ने ${HI_SLOT[c.slot]} की दवाई ले ली? ${looks('hi', c.meds)}।`, `Has ${c.p.name} taken the ${c.slot} tablets: the ${looks('en', c.meds)}?`],
   doseThanksFamily: c => [`சூப்பர் ${honour(c.p)}, ${c.p.name} அவங்களுக்கு ${looks('ta', c.meds)} குடுத்தாச்சுன்னு நோட் பண்ணிட்டேன். தேங்க்ஸ்.`, `बढ़िया ${honour(c.p)}, मैंने लिख लिया कि ${c.p.name} जी को ${looks('hi', c.meds)} दे दी। थैंक यू।`, `Thank you. I've noted that ${c.p.name} has had the ${looks('en', c.meds)}.`],
-  doubleDose: c => [`சரி ${honour(c.p)}, இப்போ வேற எந்த மாத்திரையும் போட வேண்டாம். ${c.doctor} கிட்ட இப்பவே சொல்றேன், கிளினிக்ல இருந்து கூப்பிடுவாங்க.`, `ठीक है जी, अभी और कोई दवाई मत लीजिए। मैं ${c.doctor} को अभी बताती हूँ, क्लिनिक से फ़ोन आएगा।`, `Okay. Please don't take any more tablets now. I'm telling ${c.doctor} right away, and the clinic will call you.`],
+  doubleDose: c => [`சரி ${honour(c.p)}, இப்போ வேற எந்த மாத்திரையும் போட வேண்டாம். ${c.doctor} கிட்ட இப்பவே சொல்றேன், கிளினிக்ல இருந்து கால் பண்ணுவாங்க.`, `ठीक है जी, अभी और कोई दवाई मत लीजिए। मैं ${c.doctor} को अभी बताती हूँ, क्लिनिक से फ़ोन आएगा।`, `Okay. Please don't take any more tablets now. I'm telling ${c.doctor} right away, and the clinic will call you.`],
   ranOut: c => [`சரி ${honour(c.p)}, ${looks('ta', c.meds)} தீந்துடுச்சுன்னு உங்க வீட்டுக்கும் ${c.doctor} கிட்டயும் இப்பவே சொல்றேன். மாத்திரை வந்ததும் போட்டுக்கோங்க.`, `ठीक है जी, ${looks('hi', c.meds)} ख़त्म हो गई है, मैं आपके घरवालों और ${c.doctor} को अभी बताती हूँ। दवाई आते ही ले लीजिए।`, `Okay. I'm telling your family and ${c.doctor} now that the ${looks('en', c.meds)} ran out. Please take it as soon as it arrives.`],
+  nowTablets: c => [`இப்போ ${TA_SLOT[c.slot]} ${c.meds.length} மாத்திரை: ${c.meds.map(m => `${m.name}, ${lookText('ta', m)}`).join('; ')}.${c.others?.length ? ` ${c.others.map(m => `${lookText('ta', m)} ${m.name}`).join(', ')} இப்போ வேண்டாம்.` : ''}`, `अभी ${HI_SLOT[c.slot]} की ${c.meds.length} गोली: ${c.meds.map(m => `${m.name}, ${lookText('hi', m)}`).join('; ')}।${c.others?.length ? ` ${c.others.map(m => `${lookText('hi', m)} ${m.name}`).join(', ')} अभी नहीं।` : ''}`, `Now, ${c.meds.length} ${c.slot} tablet${c.meds.length > 1 ? 's' : ''}: ${c.meds.map(m => `${m.name}, the ${lookText('en', m)}`).join('; ')}.${c.others?.length ? ` Not the ${c.others.map(m => lookText('en', m)).join(' or the ')} now.` : ''}`],
+  // Asked again: short and in other words, never the full tablet list a second time.
+  doseAskAgain: c => [[`${looks('ta', c.meds)}, ரெண்டும் போட்டாச்சா ${honour(c.p)}?`, `காலை மாத்திரை போட்டாச்சா ${honour(c.p)}?`, `அப்போ, மாத்திரை போட்டீங்களா இல்லையா ${honour(c.p)}?`][(c.n ?? 0) % 3].replace('காலை', TA_SLOT[c.slot]).replace(', ரெண்டும்', c.meds.length > 1 ? ', ரெண்டும்' : ''),
+    [`दवाई ले ली ${honour(c.p)}?`, `${HI_SLOT[c.slot]} की गोली हो गई ${honour(c.p)}?`, `तो, दवाई ली या नहीं ${honour(c.p)}?`][(c.n ?? 0) % 3],
+    [`So, have you taken them?`, `Done with the ${c.slot} tablets?`, `Have you had them yet?`][(c.n ?? 0) % 3]],
+  canHear: c => [`ஆமா ${honour(c.p)}, நல்லா கேக்குது.`, `हाँ ${honour(c.p)}, अच्छे से सुनाई दे रहा है।`, 'Yes, I can hear you clearly.'],
+  nowTabletsShort: c => [`${looks('ta', c.meds)} ${c.meds.length > 1 ? 'ரெண்டும்' : 'இது மட்டும்'} தான் ${honour(c.p)}.`, `बस ${looks('hi', c.meds)} ${honour(c.p)}।`, `Just the ${looks('en', c.meds)}.`],
+  // A colour or name she checks ("white one?"): yes or no, from the prescription.
+  isItThis: c => [c.yes ? `ஆமா ${honour(c.p)}, ${looks('ta', [c.med])}.${c.rest?.length ? ` அதோட ${looks('ta', c.rest)}.` : ''}` : `இல்ல ${honour(c.p)}, இப்போ ${looks('ta', c.meds)}.`,
+    c.yes ? `हाँ ${honour(c.p)}, ${looks('hi', [c.med])}।${c.rest?.length ? ` साथ में ${looks('hi', c.rest)}।` : ''}` : `नहीं ${honour(c.p)}, अभी ${looks('hi', c.meds)}।`,
+    c.yes ? `Yes, the ${looks('en', [c.med])}.${c.rest?.length ? ` And the ${looks('en', c.rest)}.` : ''}` : `No, now it's the ${looks('en', c.meds)}.`],
+  // Tablets by time of day, for "which tablets tomorrow / at night?"
+  scheduleAll: c => [(c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${TA_SPOKEN[t]}: ${m.map(x => `${lookText('ta', x)} ${x.name}`).join(', ')}`).join('. ') + '.',
+    (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${HI_SLOT[t]}: ${m.map(x => `${lookText('hi', x)} ${x.name}`).join(', ')}`).join('। ') + '।',
+    (c.times ?? ['morning', 'afternoon', 'night']).map(t => [t, (c.p.plan?.medicines ?? c.meds ?? []).filter(m => m.times?.includes(t))]).filter(([, m]) => m.length).map(([t, m]) => `${t[0].toUpperCase() + t.slice(1)}: ${m.map(x => `the ${lookText('en', x)}, ${x.name}`).join('; ')}`).join('. ') + '.'],
   helpNow: c => [`பரவாயில்ல ${honour(c.p)}. இப்போ போட்டுக்கலாமா? நான் லைன்லயே இருக்கேன்.`, 'कोई बात नहीं जी। अभी ले लेंगे? मैं लाइन पर ही हूँ।', "No problem. Can you take them now? I'll stay on the line."],
   helpWait: c => [`சரி ${honour(c.p)}, இப்போ போட்டுட்டு சொல்லுங்க. நான் லைன்ல இருக்கேன்.`, 'ठीक है जी, अभी ले लीजिए और बताइए। मैं लाइन पर हूँ।', "Okay, take it now and tell me. I'm on the line."],
   helpDone: c => [`சூப்பர் ${honour(c.p)}, இப்போ எல்லா மாத்திரையும் போட்டாச்சு. தேங்க்ஸ்.`, 'बढ़िया जी, अब सब दवाई ले ली। थैंक यू।', 'Great, now all the tablets are taken. Thank you.'],
@@ -518,7 +542,7 @@ const TPL = {
   doctorSays: c => [`${c.doctor} உங்க கேள்விக்கு பதில் சொல்லியிருக்காங்க ${honour(c.p)}.`, `${c.p.name} जी, ${c.doctor} ने आपके सवाल का जवाब दिया है।`, `${c.doctor} has answered your question.`],
   anyMore: () => ['வேற ஏதாவது கேக்கணுமா?', 'और कुछ पूछना है?', 'Anything else?'],
   optOut: c => [`சரிங்க ${honour(c.p)}, இனிமே கூப்பிட மாட்டேன். ${c.doctor} கிட்ட சொல்லிடறேன். தேங்க்ஸ்.`, `ठीक है जी, अब फ़ोन नहीं करूँगी। ${c.doctor} को बता दूँगी। थैंक यू।`, `Alright, I won't call again. I'll let ${c.doctor} know. Thank you.`],
-  endEarly: c => [`சரிங்க ${honour(c.p)}, அப்புறம் கூப்பிடுறேன். தேங்க்ஸ்.`, 'ठीक है जी, बाद में फ़ोन करूँगी। थैंक यू।', "Alright, I'll call again later. Thank you."],
+  endEarly: c => [`சரிங்க ${honour(c.p)}, அப்புறம் கால் பண்றேன். தேங்க்ஸ்.`, 'ठीक है जी, बाद में फ़ोन करूँगी। थैंक यू।', "Alright, I'll call again later. Thank you."],
 };
 export const LINE_KEYS = Object.keys(TPL);
 
