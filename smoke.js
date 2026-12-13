@@ -30,7 +30,7 @@ const skip = (name, why) => console.log(`skip  ${name.padEnd(22)}           ${wh
 console.log(`CareRing smoke test: ${base}`);
 let config = {};
 await check('config', async () => { config = await req('/api/config'); return JSON.stringify(config); });
-await check('page', async () => { expect(String(await req('/')).includes('app.js'), 'index.html has no app.js'); await req('/app.js'); });
+await check('page', async () => { expect(String(await req('/')).includes('/v2/main.js'), 'the home page is not the v2 app'); await req('/v2/main.js'); await req('/v2/views/landing.js'); });
 
 const plan = { medicines: [{ name: 'Glycomet', strength: '500 mg', times: ['morning', 'night'], food: 'after', days: 30 }], warnings: ['giddiness'] };
 await check('read prescription', async () => {

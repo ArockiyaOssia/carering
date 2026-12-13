@@ -137,7 +137,7 @@ function overBudget(req, now = Date.now()) {
 // audio it fetches are outside it (they are checked by signature and unguessable ids instead).
 const PIN = process.env.CLINIC_PIN ? String(process.env.CLINIC_PIN) : '';
 const pinToken = () => createHmac('sha256', PIN).update('carering-clinic').digest('hex');
-const OPEN = /^\/(?:api\/config|api\/login|login(?:\.html)?|style\.css|tts\/.*|(?:twilio|plivo)\/.*|api\/family\/[A-Za-z0-9_-]+(?:\/question)?|family\/[A-Za-z0-9_-]{20,40}\/?|v2\/?|v2\/index\.html|v2\/[\w/-]+\.(?:js|css)|core\.js)$/; // family links carry their own token; the v2 landing page, sign-in and family page need the v2 files (code only, no data)
+const OPEN = /^\/(?:|api\/config|api\/login|login(?:\.html)?|tts\/.*|(?:twilio|plivo)\/.*|api\/family\/[A-Za-z0-9_-]+(?:\/question)?|family\/[A-Za-z0-9_-]{20,40}\/?|v2\/?|v2\/index\.html|v2\/[\w/-]+\.(?:js|css)|core\.js)$/; // family links carry their own token; the v2 landing page, sign-in and family page need the v2 files (code only, no data)
 function signedIn(req) {
   if (!PIN) return true;
   const got = /(?:^|;\s*)cr_pin=([0-9a-f]{64})/.exec(String(req.headers.cookie ?? ''))?.[1] ?? '';
@@ -157,7 +157,9 @@ async function route(req, res, url) {
     res.writeHead(303, { location: '/', 'set-cookie': `cr_pin=${pinToken()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${process.env.RENDER ? '; Secure' : ''}` });
     return res.end();
   }
-  if (!signedIn(req) && !OPEN.test(pathname)) {
+  // A shared report link (/r/<id>) and its data are readable by anyone holding the link; calling the patient is not.
+  const reportLink = req.method === 'GET' && /^\/(?:r|api\/reports)\/[\w-]{16}$/.test(pathname);
+  if (!signedIn(req) && !OPEN.test(pathname) && !reportLink) {
     if (pathname.startsWith('/api/')) return send(res, 401, { error: 'sign_in' });
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(LOGIN_PAGE.replace('__ERR__', ''));
@@ -323,7 +325,7 @@ async function route(req, res, url) {
       return send(res, 200, { said: { text: summary, en: summary, lang: 'en', source: 'doctor (not translated)' } });
     }
   }
-  if (req.method === 'GET' && /^\/r\/[\w-]{16}$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'report.html')), TYPES['.html']);
+  if (req.method === 'GET' && /^\/r\/[\w-]{16}$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'v2', 'index.html')), TYPES['.html']); // the v2 public report view
 
   if (req.method === 'POST' && pathname === '/api/reset') {
     // On the shared hosted demo (Render sets RENDER), Reset clears only the patients this browser added.
@@ -386,7 +388,8 @@ async function route(req, res, url) {
   if (req.method !== 'GET') return send(res, 405, { error: 'method' });
   // A guardian's private link (texted by sendFamilyLink) opens the v2 family view; its data comes from /api/family/:token.
   if (/^\/family\/[A-Za-z0-9_-]{20,40}\/?$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'v2', 'index.html')), TYPES['.html']);
-  const file = path.join(ROOT, path.normalize(decodeURIComponent(pathname.endsWith('/') ? `${pathname}index.html` : pathname))); // a folder serves its index.html (/, /v2/)
+  // The app is public/v2: '/' and '/v2/' both open it. A folder serves its index.html.
+  const file = path.join(ROOT, path.normalize(decodeURIComponent(pathname === '/' ? '/v2/index.html' : pathname.endsWith('/') ? `${pathname}index.html` : pathname)));
   if (!file.startsWith(ROOT + path.sep)) return send(res, 403, 'forbidden', 'text/plain');
   send(res, 200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream');
 }

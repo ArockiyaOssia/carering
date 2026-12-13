@@ -8,7 +8,7 @@ The same voice-first idea covers **medical reports**: the doctor speaks any repo
 
 Built for the Scaler × Wispr Flow hackathon *India Runs on Voice*, Round 2.
 
-**Try it live: https://carering.onrender.com** (free hosting, so the first visit can take a minute to wake up). Click "Use the demo prescription", say or type any 10-digit mobile number (the hosted demo never dials it), then Save & send, then Follow-ups and "Simulate explain". The pitch deck is in [`docs/CareRing-pitch.pdf`](docs/CareRing-pitch.pdf).
+**Try it live: https://carering.onrender.com** (the first visit can take a minute to wake up). Sign in as a doctor with the clinic PIN, or add `?api=mock` to the address to explore with sample patients (the sample sign-in code is `123456`). The pitch deck is in [`docs/CareRing-pitch.pdf`](docs/CareRing-pitch.pdf).
 
 ```mermaid
 flowchart LR
@@ -121,7 +121,8 @@ On a real call the patient answers with the keypad (1 = taken, 2 = not yet, 9 = 
 ## How it's built
 - `public/core.js`: language logic. Covers the shorthand parser (OD/BD/TDS/HS/AC/PC), Tamil and Devanagari transliteration, intent lists, teach-back checking and the Tamil/Hindi call scripts.
 - `public/flows.js`: **one call engine** (a small state machine) used by both the browser simulator and real Twilio calls.
-- `public/app.js`: the UI, the simulator, speech (Sarvam audio or `speechSynthesis`, plus `SpeechRecognition`) and the dashboard. `public/reports.js`: the Reports screen; `public/report.html`: the shared final report.
+- `public/v2/`: the app (plain ES modules, no build step), served at `/`. `main.js` routes the landing page, doctor and patient sign-in, and every screen in `views/`. `api.js` talks to the real server through `live.js`; add `?api=mock` to the address to use the sample data in `mock.js` instead (demos and tests). `selftest.html` and `buttontest.html` click through every screen and every button on sample data. `docs/api-contract.md` lists what the screens need from the server.
+- `/family/<token>` (the link texted to the family) and `/r/<id>` (a shared report) open the same app without the clinic PIN; the link is the key.
 - `public/lexicon.js`, `public/medterms.js`: the medical word list and the matcher (spine levels, edit distance, sound-alike) that feeds hints to the report writer.
 - `stream.js`: live calls over a Plivo audio stream: voice activity detection, barge-in, keypad, silence, hang-up.
 - `server.js`, `llm.js`, `voice.js`, `phone.js`, `store.js`: a small Node server with no framework. It handles the LLM chain, Sarvam TTS with a disk cache, Twilio calls and webhooks, and the scheduler that places calls on time even when no browser is open. State lives in `data/db.json`. If a provider fails, the app falls back to the rules. Routes that spend API credits are capped per visitor, so a public link can't be drained.

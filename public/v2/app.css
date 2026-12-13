@@ -497,3 +497,11 @@ main:has(> .lp) { padding: 0 0 40px; }
   .lp-dark { margin-left: 16px !important; margin-right: 16px !important; border-radius: 22px; padding: 28px 20px !important; }
   .n1, .n2 { margin-left: 0; margin-right: 0; }
 }
+
+/* shared report (/r/<id>) */
+.plain-words { padding: 18px 22px; border-left: 4px solid rgb(var(--accent)); }
+.pt-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.pt-grid span { display: block; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+@media (max-width: 640px) { .pt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.report-doc .sign { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--line); font-size: .9em; }
+.report-doc .sign b { display: block; }

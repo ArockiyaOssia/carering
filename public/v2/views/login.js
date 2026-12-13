@@ -34,8 +34,10 @@ export async function render(el, [who]) {
     try {
       if (live && doctor) {
         if (open) { signIn({ role: 'doctor' }); location.hash = '#/'; return; }
-        const r = await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ pin: f.pin.value }), redirect: 'manual', credentials: 'same-origin' });
-        if (r.type !== 'opaqueredirect' && !r.ok) return note('That PIN is not right. Ask the clinic admin.');
+        await fetch('/api/login', { method: 'POST', body: new URLSearchParams({ pin: f.pin.value }), redirect: 'manual', credentials: 'same-origin' });
+        // The server answers a good PIN with a cookie and a redirect; the sure test is whether patient data now loads.
+        const ok = await fetch('/api/state', { credentials: 'same-origin' }).then(x => x.ok).catch(() => false);
+        if (!ok) return note('That PIN is not right. Ask the clinic admin.');
         signIn({ role: 'doctor' }); location.hash = '#/';
       } else if (live) {
         const key = (f.link.value.match(/family\/([\w-]{20,40})/)?.[1] ?? f.link.value.trim()).replace(/[^\w-]/g, '');
