@@ -286,7 +286,25 @@ export async function stt(audio, lang, { pcm = false, hints = '' } = {}) {
 //   guessed English on a real Tamil call: "It's been quite a while..."). English words still come back in English letters ("நைட்" -> "night"; VAD 0.3, 500 ms silence,
 //   250 ms minimum speech, 300 ms pre-roll), then ElevenLabs Scribe v2 realtime (VAD commit, 500 ms).
 // Events: onPartial(text) while they talk, onFinal(text) once per utterance, onError(err) if the socket dies.
+// English: Deepgram Flux first. It has turn detection built in (faster and surer end of turn than a silence
+// timer) and an eager end of turn, used to start the reply early (stream.js holds its audio until the turn is
+// confirmed and drops it if the patient carries on). Thresholds as tuned in production: eager 0.6, end of turn
+// 0.7, 5 s timeout. Tamil and Hindi: Sarvam codemix. A call that switches language reconnects to the right one.
+const FLUX = { eager: process.env.DEEPGRAM_EAGER_EOT_THRESHOLD || '0.6', eot: process.env.DEEPGRAM_EOT_THRESHOLD || '0.7', timeout: process.env.DEEPGRAM_EOT_TIMEOUT_MS || '5000' };
 const RT_STT = [
+  {
+    id: 'deepgram-flux', name: 'Deepgram Flux', env: 'DEEPGRAM_API_KEY', langs: ['en'],
+    url: () => `wss://api.deepgram.com/v2/listen?${new URLSearchParams({ model: 'flux-general-en', encoding: 'linear16', sample_rate: '16000', eot_threshold: FLUX.eot, eager_eot_threshold: FLUX.eager, eot_timeout_ms: FLUX.timeout })}`,
+    headers: key => ({ Authorization: `Token ${key}` }),
+    audio: pcm => pcm, // raw binary PCM
+    end: () => JSON.stringify({ type: 'CloseStream' }),
+    read: m => m.type === 'Connected' ? { type: 'ready' }
+      : m.type === 'TurnInfo' && m.event === 'Update' ? { type: 'partial', text: m.transcript }
+      : m.type === 'TurnInfo' && m.event === 'EagerEndOfTurn' ? { type: 'eager', text: m.transcript }
+      : m.type === 'TurnInfo' && m.event === 'TurnResumed' ? { type: 'resumed' }
+      : m.type === 'TurnInfo' && m.event === 'EndOfTurn' ? { type: 'final', text: m.transcript }
+      : m.type === 'Error' ? { type: 'error', text: `${m.code ?? ''}: ${m.description ?? m.message ?? ''}` } : null,
+  },
   {
     id: 'sarvam-rt', name: 'Sarvam Saaras realtime', env: 'SARVAM_API_KEY',
     url: lang => `wss://api.sarvam.ai/speech-to-text-realtime/ws?${new URLSearchParams({ language_code: lang === 'auto' ? 'auto' : LANG[lang] ?? 'auto', model: 'saaras:v4', stream_type: 'balanced', mode: 'codemix', endpointing: 'vad', encoding: 'linear16', sample_rate: '16000', threshold: '0.3', silence_duration_ms: '500', min_speech_duration_ms: '250', prefix_padding_ms: '300' })}`,
@@ -310,7 +328,7 @@ const RT_STT = [
       : /error|exceeded|limit/i.test(m.message_type ?? '') ? { type: 'error', text: `${m.message_type}: ${m.error ?? m.message ?? ''}` } : null,
   },
 ];
-export const sttStreamReady = () => RT_STT.some(p => keysFor(p.env).length && !isDown(p.id));
+export const sttStreamReady = () => RT_STT.some(p => keysFor(p.env).length && !isDown(p.id) && !p.langs); // a provider for every language
 
 function openOne(WS, p, key, lang, on) {
   return new Promise((resolve, reject) => {
@@ -338,6 +356,8 @@ function openOne(WS, p, key, lang, on) {
       }
       else if (e.type === 'partial' && e.text?.trim()) on.onPartial?.(e.text.trim());
       else if (e.type === 'final') on.onFinal?.(String(e.text ?? '').trim());
+      else if (e.type === 'eager' && e.text?.trim()) on.onEager?.(e.text.trim());
+      else if (e.type === 'resumed') on.onResumed?.();
     });
   });
 }
@@ -346,7 +366,7 @@ function openOne(WS, p, key, lang, on) {
 export async function openStt(lang, on, { WebSocket: WS } = {}) {
   WS ??= (await import('ws')).WebSocket;
   const errors = [];
-  for (const p of RT_STT.filter(p => keysFor(p.env).length && !isDown(p.id))) {
+  for (const p of RT_STT.filter(p => keysFor(p.env).length && !isDown(p.id) && (!p.langs || p.langs.includes(lang)))) {
     try { return await withKeys(p.id, p.env, key => openOne(WS, p, key, lang, on)); } catch (e) { errors.push(e.message); }
   }
   throw new Error(`streaming speech-to-text unavailable: ${errors.join('; ') || 'no key set'}`);

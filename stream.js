@@ -151,6 +151,8 @@ export class StreamCall {
       const rt = await this.openStt(want, {
         onPartial: text => { if (this.rt === rt) this.onPartial(text); },
         onFinal: text => { if (this.rt === rt) this.onFinal(text); },
+        onEager: text => { if (this.rt === rt) this.onEager(text); },
+        onResumed: () => { if (this.rt === rt) this.onResumed(); },
         onError: e => { if (this.rt === rt) this.sttLost(rt, e.message); },
         onClose: () => { if (this.rt === rt && this.state !== 'ended') this.sttLost(rt, 'closed'); },
       });
@@ -192,7 +194,37 @@ export class StreamCall {
     else if (this.state === 'speaking' && bargeWordsPass(text)) { this.pause(); this.commitBarge(text); } // words before the energy rule fired
   }
 
+  // Flux thinks the turn is probably over: start the reply now, but hold its audio until EndOfTurn confirms it.
+  // The call state is snapshotted first, so TurnResumed (she was only pausing) can put everything back.
+  onEager(text) {
+    if (this.state !== 'listening' || this.speculative || !text) return;
+    this.speculative = { text, snap: { s: structuredClone(this.s), effects: this.session.effects.length, lines: this.session.lines.length, listen: this.listen, ending: this.ending, pendingEnd: this.pendingEnd } };
+    this.held = true;
+    this.ev('eager', { text });
+    this.heard(text, Date.now());
+  }
+  onResumed() { if (this.speculative) this.dropSpeculative('resumed'); }
+  dropSpeculative(why) {
+    const { snap, text } = this.speculative;
+    this.speculative = null; this.held = false;
+    this.gen++; this.turnNo++; this.queue = []; this.playing = null; this.worker = null; this.onLlmStart = null; this.inflight = null;
+    this.s = this.session.s = snap.s;
+    this.session.effects.length = snap.effects; this.session.lines.length = snap.lines;
+    Object.assign(this, { listen: snap.listen, ending: snap.ending, pendingEnd: snap.pendingEnd, state: 'listening' });
+    this.ev('eager_dropped', { why, text });
+  }
+  // EndOfTurn after an eager start: the same words release the held reply; different words start over.
+  confirmSpeculative(text) {
+    const same = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === b.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if (!same(text, this.speculative.text)) { this.dropSpeculative('changed'); return false; }
+    this.speculative = null; this.held = false;
+    this.ev('eager_confirmed', { text });
+    if (this.queue.length) this.startWorker();
+    return true;
+  }
+
   async onFinal(text) {
+    if (this.speculative && this.confirmSpeculative(text)) return;
     const heardAt = Date.now(), barged = this.state === 'paused' || this.barged;
     this.ev('utterance', { text, source: this.rt?.name, state: this.state, sinceSpeechEnd: this.vad.endAt ? heardAt - this.vad.endAt : null });
     if (this.state === 'ended') return;
@@ -310,7 +342,7 @@ export class StreamCall {
     this.startWorker();
   }
 
-  startWorker() { if (!this.worker && this.state !== 'paused') this.worker = this.play().finally(() => { this.worker = null; }); }
+  startWorker() { if (!this.worker && this.state !== 'paused' && !this.held) this.worker = this.play().finally(() => { this.worker = null; }); }
 
   async play() {
     if (this.state !== 'ended') this.state = 'speaking';

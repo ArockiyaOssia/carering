@@ -334,6 +334,38 @@ assert.ok(bargeWordsPass('இல்லை.') && bargeWordsPass('no') && bargeWor
   assert.equal(c.done(), 'taken');
   assert.ok(c.session.effects.some(e => e.kind === 'dose' && e.status === 'taken'));
 }
+// English on Deepgram Flux: an eager end of turn starts the reply early but holds its audio; EndOfTurn with the
+// same words releases it, TurnResumed (she was only pausing) puts the call back as it was.
+{
+  const c = rtCall('dose', { slot: 'morning', lineMs: 200 });
+  c.call.onMessage(JSON.stringify({ event: 'start', start: {} }));
+  await until(() => c.rt.on && c.call.state === 'listening');
+  const before = c.audioMs(), lines = c.session.lines.length, phase = c.call.s.phase;
+  c.rt.on.onEager('yes I took them');
+  await sleep(150);
+  assert.equal(c.audioMs(), before, 'eager reply is held, nothing played yet');
+  c.rt.on.onResumed();
+  assert.equal(c.call.s.phase, phase, 'state put back');
+  assert.equal(c.session.lines.length, lines);
+  assert.ok(!c.session.effects.length && c.call.state === 'listening');
+  c.rt.on.onEager('yes I took both of them');
+  await sleep(100);
+  assert.equal(c.audioMs(), before);
+  c.rt.on.onFinal('Yes, I took both of them.');
+  await until(() => c.audioMs() > before + 150);
+  assert.equal(c.call.s.phase, 'closing', 'confirmed: the held reply plays');
+  c.call.close('test over');
+}
+// Flux is only asked for English; Tamil and Hindi go to Sarvam.
+{
+  const { _test } = await import('./voice.js');
+  const flux = _test.RT_STT.find(p => p.id === 'deepgram-flux');
+  assert.deepEqual(flux.langs, ['en']);
+  assert.match(flux.url(), /model=flux-general-en.*eot_threshold=0\.7.*eager_eot_threshold=0\.6.*eot_timeout_ms=5000/);
+  assert.equal(flux.read({ type: 'TurnInfo', event: 'EagerEndOfTurn', transcript: 'yes' }).type, 'eager');
+  assert.equal(flux.read({ type: 'TurnInfo', event: 'TurnResumed' }).type, 'resumed');
+  assert.equal(flux.read({ type: 'TurnInfo', event: 'EndOfTurn', transcript: 'yes' }).type, 'final');
+}
 // The STT socket dies mid-call (a key ran out): it reconnects on the next key and what she said meanwhile is sent.
 {
   let opens = 0, sentAfter = 0;
