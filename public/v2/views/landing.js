@@ -46,9 +46,9 @@ export function render(el) {
     </section>
 
     <section class="lp-stats">
-      <div><b data-count="3">3</b><span>languages, mixed the way people talk</span></div>
-      <div><b>&lt; <span data-count="1">1</span> min</b><span>to speak and approve a prescription</span></div>
-      <div><b data-count="0">0</b><span>apps for the patient to install</span></div>
+      <div><b>3</b><span>languages, mixed the way people talk</span></div>
+      <div><b>&lt; <span>1</span> min</b><span>to speak and approve a prescription</span></div>
+      <div><b>0</b><span>apps for the patient to install</span></div>
       <div><b>Every</b><span>dose checked, every danger sign flagged</span></div>
     </section>
 
@@ -82,17 +82,4 @@ export function render(el) {
     <footer class="lp-foot">CareRing · built for <b>India Runs on Voice</b> · தமிழ் · हिन्दी · English</footer>
   </div>`;
 
-  // Count the stats up once they scroll into view (they already show their final values without motion).
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) {
-    const io = new IntersectionObserver(es => es.forEach(e => {
-      if (!e.isIntersecting) return;
-      io.unobserve(e.target);
-      const end = Number(e.target.dataset.count), t0 = performance.now();
-      if (!end) return;
-      const tick = t => { const k = Math.min(1, Math.max(0, (t - t0) / 900)); /* a frame can be stamped before t0 */ e.target.textContent = Math.round(end * (1 - (1 - k) ** 3)); if (k < 1) requestAnimationFrame(tick); };
-      requestAnimationFrame(tick);
-    }), { threshold: .6 });
-    el.querySelectorAll('[data-count]').forEach(n => io.observe(n));
-    return () => io.disconnect();
-  }
 }
