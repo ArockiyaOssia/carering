@@ -128,7 +128,7 @@ assert.equal(out.listen.sttLang, 'auto'); // an English call listens for any lan
 out = step(call, sp('Tamil la pesunga'));
 assert.ok(call.p.lang === 'ta' && out.say[0].text.includes('தமிழ்') && out.say[1].text.includes('எப்போ சாப்பிடுவீங்க') && call.phase === 'med' && call.i === 0);
 call = startCall({ type: 'dose', p: { ...saroja, lang: 'en' }, slot: 'morning' });
-assert.ok(step(call, { type: 'start' }).say[0].text.startsWith("It's your morning tablet time"));
+{ const o = step(call, { type: 'start' }); assert.ok(/^Hello Saroja, this is .*clinic\. I'm calling about your morning tablets\.$/.test(o.say[0].text) && /^Have you taken the /.test(o.say[1].text), o.say.map(l => l.text).join(' / ')); } // hello and why first
 out = settle(call, step(call, sp('எடுத்துட்டேன்'))); // "anything else?" passes with a silence, then the goodbye
 assert.ok(call.p.lang === 'ta' && out.end === 'taken' && out.say.at(-1).lang === 'ta');
 const { langChoice } = await import('./public/core.js');
@@ -288,7 +288,7 @@ assert.ok(!store.summaryDue());
   c = begin(); o = step(c, sp('மார்க்கெட்ல இருக்கேன், வீட்டுக்கு போய் போடறேன்'));
   assert.ok(c.phase === 'closing' && !o.say.some(l => /போட்டுக்கலாமா/.test(l.text)));
   c = begin(); o = step(c, sp('என்ன? கேக்கல'));
-  assert.ok(!o.llm && c.phase === 'dose' && /போட்டீங்களா/.test(o.say.at(-1).text));
+  assert.ok(!o.llm && c.phase === 'dose' && /எடுத்துக்கிட்டீங்களா|போட்டீங்களா/.test(o.say.at(-1).text));
   // Can't find a tablet: described by look first; still not found: the doctor hears (a possible substitute).
   c = begin(); o = step(c, sp('வெள்ளை போட்டேன், மஞ்சள் கலர் மாத்திரை கிடைக்கல'));
   assert.ok(c.phase === 'help' && o.say.some(l => /yellow/.test(l.text) && /Telma/.test(l.text)));
@@ -333,7 +333,7 @@ assert.ok(!store.summaryDue());
   assert.match(q.say[0].text, /^இது morning tablets-க்கான call.*white.*yellow/);
   const waits = [];
   for (const x of ['ம்', 'அதை மட்டும் சொல்லு', 'ம்']) waits.push(...step(t, sp(x)).say.map(l => l.text));
-  assert.ok(waits.filter(l => /நான் லைன்ல இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
+  assert.ok(waits.filter(l => /நான் line-லயே இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
   // Time questions: the time now, another time's tablets, the next calls. Never "now" tablets for a night question.
   const tm = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(tm, { type: 'start' });
   q = step(tm, sp('இப்போ டைம் என்ன?'));
