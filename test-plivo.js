@@ -19,6 +19,7 @@ globalThis.fetch = async (url, init = {}) => {
   url = String(url);
   calls.push({ url, init });
   if (url === 'https://api.sarvam.ai/text-to-speech') return Response.json({ audios: [Buffer.from('fake mp3').toString('base64')] });
+  if (url.startsWith('https://api.plivo.com/') && plivoReply.down) throw new TypeError('fetch failed');
   if (url.startsWith('https://api.plivo.com/')) return Response.json(plivoReply.body, { status: plivoReply.status });
   if (url.startsWith('https://media.plivo.com/')) return url.includes('late') && calls.filter(c => c.url === url).length === 1 ? new Response('', { status: 404 }) : new Response('RIFF fake wav');
   if (url === 'https://api.sarvam.ai/speech-to-text') return Response.json({ transcript: heardNext.shift() ?? '', language_code: init.body.get('language_code') });
@@ -173,6 +174,10 @@ assert.equal(calls.filter(c => c.url.includes('speech-to-text')).at(-1).init.bod
 plivoReply = { status: 401, body: { error: 'Authentication failed' } };
 const before = liveCalls().length;
 await assert.rejects(placeCall(BASE, { p, type: 'dose', slot: 'morning' }, () => {}), e => e.status === 400 && e.message === 'Authentication failed');
+assert.equal(liveCalls().length, before);
+// No network at dial time (a laptop that slept): the call fails and is not left "preparing" in the live list.
+plivoReply = { down: true };
+await assert.rejects(placeCall(BASE, { p, type: 'dose', slot: 'morning' }, () => {}), /fetch failed/);
 assert.equal(liveCalls().length, before);
 
 console.log('plivo checks passed');

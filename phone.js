@@ -117,31 +117,33 @@ export async function placeCall(base, { p, type, slot, retry, answer, live = fal
   const s = startCall({ type, p, slot, retry, answer });
   const session = { id, via, s, base, live: live && via === 'plivo', lines: [], effects: [], end: null, status: 'preparing audio', onDone };
   sessions.set(id, session);
-  // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
-  const lines = allLines(s);
-  for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3');
-  // The patient may switch language on the call: the other languages' lines get ready meanwhile, without holding up the dial.
-  for (const lang of ['ta', 'hi', 'en'].filter(l => l !== s.p.lang)) prewarm(allLines({ ...s, p: { ...s.p, lang } }).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3').catch(() => {});
   let r;
-  if (via === 'plivo') {
-    const { id: authId, token, from } = plivo();
-    // Plivo calls hangup_url at the end of every call, answered or not.
-    r = await fetch(`https://api.plivo.com/v1/Account/${authId}/Call/`, {
-      method: 'POST',
-      headers: { authorization: basic(authId, token), 'content-type': 'application/json' },
-      body: JSON.stringify({ from, to: `91${p.phone}`, answer_url: `${base}/plivo/voice?id=${id}`, answer_method: 'POST', hangup_url: `${base}/plivo/status?id=${id}`, hangup_method: 'POST', ring_timeout: 45 }),
-      signal: AbortSignal.timeout(15_000),
-    });
-  } else {
-    const { sid, token, from } = env();
-    // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
-    r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
-      method: 'POST',
-      headers: { authorization: basic(sid, token) },
-      body: new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` }),
-      signal: AbortSignal.timeout(15_000),
-    });
-  }
+  try { // a failure before the dial (no network, no audio) must not leave a call "preparing" forever
+    // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds.
+    const lines = allLines(s);
+    for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3');
+    // The patient may switch language on the call: the other languages' lines get ready meanwhile, without holding up the dial.
+    for (const lang of ['ta', 'hi', 'en'].filter(l => l !== s.p.lang)) prewarm(allLines({ ...s, p: { ...s.p, lang } }).map(l => l.text), lang, session.live ? 'ulaw' : 'mp3').catch(() => {});
+    if (via === 'plivo') {
+      const { id: authId, token, from } = plivo();
+      // Plivo calls hangup_url at the end of every call, answered or not.
+      r = await fetch(`https://api.plivo.com/v1/Account/${authId}/Call/`, {
+        method: 'POST',
+        headers: { authorization: basic(authId, token), 'content-type': 'application/json' },
+        body: JSON.stringify({ from, to: `91${p.phone}`, answer_url: `${base}/plivo/voice?id=${id}`, answer_method: 'POST', hangup_url: `${base}/plivo/status?id=${id}`, hangup_method: 'POST', ring_timeout: 45 }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } else {
+      const { sid, token, from } = env();
+      // Trial accounts reject extra parameters (Timeout, StatusCallbackEvent), so send only these.
+      r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+        method: 'POST',
+        headers: { authorization: basic(sid, token) },
+        body: new URLSearchParams({ To: `+91${p.phone}`, From: from, Url: `${base}/twilio/voice?id=${id}`, StatusCallback: `${base}/twilio/status?id=${id}` }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    }
+  } catch (e) { sessions.delete(id); session.end = 'failed'; throw e; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     sessions.delete(id);
