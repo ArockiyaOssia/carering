@@ -6,7 +6,7 @@
 // step(session, input) -> { say: [{text, en, lang} | {system}], listen, end, effects, llm }
 //   input: {type:'start'} | {type:'speech', text, conf} | {type:'key', key} | {type:'silence'} | {type:'llm', intent, reply, ...}
 //   out.llm set: the transport asks the LLM (converse) and feeds the answer back as {type:'llm'}; drive() does that loop.
-import { classify, line, infoRequest, medMentions, timesSaid, langChoice, langAsked, langOfScript, FLAG_EN } from './core.js';
+import { classify, line, infoRequest, medMentions, timesSaid, langChoice, langAsked, langOfReply, FLAG_EN } from './core.js';
 
 // answer: for type 'answer', the doctor's reply to a patient's doubt, already in the patient's language { text, en, lang }.
 export function startCall({ type, p, slot = null, retry = false, answer = null }) {
@@ -142,7 +142,7 @@ export function step(s, input) {
   // The patient can change language at any point: by asking for one, or by answering in Tamil or Hindi script.
   // (English words inside Tamil or Hindi speech are normal, so English is taken only when asked for.)
   if (input.type === 'speech' && input.text && !['new', 'lang', 'done'].includes(s.phase)) {
-    const asked = langAsked(input.text), script = langOfScript(input.text), to = asked || (script !== 'en' ? script : '');
+    const asked = langAsked(input.text), script = langOfReply(input.text), to = asked || (script !== 'en' ? script : '');
     if (to && to !== s.p.lang) {
       s.p.lang = to; s.p.langConfirmed = true; effect({ kind: 'lang', lang: to }); add('langSet');
       if (asked) return reask(); // "speak Tamil": say the last question again in Tamil

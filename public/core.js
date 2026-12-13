@@ -462,8 +462,8 @@ export function line(lang, key, ctx) {
   return { text: lang === 'hi' ? hi : lang === 'en' ? en : ta, en, lang };
 }
 
-// Words a call's speech-to-text should expect: this patient's tablets, their name and the doctor's.
-export const sttTerms = p => [...new Set([...(p.plan?.medicines ?? []).map(m => m.name), p.name, p.doctor])].filter(Boolean);
+// Words a call's speech-to-text should expect: this patient's tablets, their name, the doctor's, and the language names.
+export const sttTerms = p => [...new Set([...(p.plan?.medicines ?? []).map(m => m.name), p.name, p.doctor, 'English', 'Tamil', 'Hindi'])].filter(Boolean);
 
 // Dose shorthand that speech-to-text spells out or mishears in a dictation: "B D" -> BD, "Eau De" -> OD, "T D S" -> TDS.
 export const fixDosing = text => String(text)
@@ -516,14 +516,18 @@ export function langAsked(text = '') {
 // The language of the script a reply is written in (speech-to-text writes Tamil and Hindi in their own scripts).
 export const langOfScript = (text = '') => (/[஀-௿]/.test(text) ? 'ta' : /[ऀ-ॿ]/.test(text) ? 'hi' : /[a-z]/i.test(text) ? 'en' : '');
 // Just picking up the phone ("hello?", "yes") says nothing about the language.
-const PICKUP = new Set(['hello', 'helo', 'hallo', 'hi', 'hey', 'yes', 'ya', 'yeah', 'ok', 'okay', 'haan', 'han', 'hmm', 'sir', 'madam', 'amma', 'ji']);
+// A "hmm" in any script is not a language either (speech-to-text writes it as உம் or हम्म just as easily).
+const PICKUP = new Set(['hello', 'helo', 'hallo', 'hi', 'hey', 'yes', 'ya', 'yeah', 'ok', 'okay', 'haan', 'han', 'hmm', 'hm', 'um', 'uh', 'sir', 'madam', 'amma', 'ji',
+  'உம்', 'ம்', 'ம்ம்', 'ம்ம்ம்', 'ஹ்ம்', 'ஆ', 'ஓ', 'हम्म', 'हम', 'हूँ', 'हूं', 'उम्', 'अं']);
+const noSignal = text => norm(text).trim().split(' ').every(w => PICKUP.has(w));
+// The language a reply is in, unless it is only a greeting or a filler sound.
+export const langOfReply = (text = '') => (noSignal(text) ? '' : langOfScript(text));
 
 // Which language the patient chose when asked: the name of one, or simply the language they answered in.
 export function langChoice(text = '') {
   const asked = langAsked(text);
   if (asked) return asked;
-  const lang = langOfScript(text);
-  return lang === 'en' && norm(text).trim().split(' ').every(w => PICKUP.has(w)) ? '' : lang;
+  return langOfReply(text);
 }
 
 // What a patient might say back for the whole plan (demo reply chips and tests).
