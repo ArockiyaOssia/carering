@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { parsePlan, answerDoubt, converse, llmName, translateForPatient } from './llm.js';
 import { tts, stt, prewarm, voiceReady, audioPath } from './voice.js';
 import { placeCall, webhook, phoneReady, phoneProvider, liveCalls } from './phone.js';
-import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed } from './store.js';
-import { SLOTS } from './public/core.js';
+import { db, save, load, flush, reset, patient, savePrescription, recordCall, dueJobs, cleanEffects, answerTicket, callFailed, courseOver, summary, sendSummary, summaryDue } from './store.js';
+import { SLOTS, medsFor } from './public/core.js';
 
 await load(); // the saved state (Supabase, when set) must be in memory before the scheduler or any request runs
 // Render stops the old instance with SIGTERM on every deploy: write the latest state out first.
@@ -83,14 +83,16 @@ async function callNow(pid, type, slot, retry, jobId, answer = null) {
   if (!base) return 'The phone provider cannot reach this laptop: set PUBLIC_URL to your tunnel address';
   const title = `${CALL_TITLE[type] ?? `${slot} dose call`}${retry ? ' (retry)' : ''}`;
   try {
-    await placeCall(base, { p, type, slot, retry, answer }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
+    await placeCall(base, { p, type, slot, retry, answer, intro: db.settings.introAt ?? null }, x => recordCall({ pid, type, slot, retry, title, lines: x.lines, outcome: x.end, effects: x.effects, channel: 'phone', jobId }));
     return null;
   } catch (e) { console.warn(`call failed: ${e.message}`); return e.message; }
 }
 
 // Scheduler: every 5 s, place calls whose time has come. Without phone keys they wait as "due" for the browser simulation.
 setInterval(async () => {
+  if (summaryDue()) await sendSummary().catch(e => console.warn(`summary not sent: ${e.message}`));
   for (const j of dueJobs()) {
+    if (courseOver(j)) { j.status = 'done'; j.error = 'course finished'; save(); continue; } // booked before the tablets ran out
     if (!phoneReady()) { if (j.status !== 'due') { j.status = 'due'; save(); } continue; }
     j.status = 'calling'; save();
     const err = await callNow(j.pid, j.type, j.slot, j.retry, j.id, j.answer);
@@ -104,7 +106,7 @@ const AI = {
 
 // Routes that spend API credits get a per-visitor budget, so a public demo link can't be drained.
 // shortcut: in-memory and per instance; move to a shared store if this ever runs on several servers.
-const PAID = new Set(['/api/converse', '/api/parse', '/api/doubt', '/api/tts', '/api/stt', '/api/prewarm', '/api/calls/now', '/api/calls/report', '/api/tickets/answer']);
+const PAID = new Set(['/api/summary/send', '/api/converse', '/api/parse', '/api/doubt', '/api/tts', '/api/stt', '/api/prewarm', '/api/calls/now', '/api/calls/report', '/api/tickets/answer']);
 const BUDGET = 300, WINDOW_MS = 10 * 60_000, hits = new Map();
 function overBudget(req, now = Date.now()) {
   // The proxy in front (Render, Cloudflare) appends the real client address last.
@@ -123,18 +125,39 @@ async function route(req, res, url) {
   const config = () => ({ voice: voiceReady(), stt: voiceReady(), llm: llmName(), phone: phoneReady(), provider: phoneReady() ? phoneProvider() : null, sms: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM) });
   if (req.method === 'GET' && pathname === '/api/config') return send(res, 200, config());
   if (req.method === 'GET' && pathname === '/api/state') {
-    return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls() });
+    return send(res, 200, { config: config(), settings: db.settings, patients: db.patients, calls: db.calls.slice(0, 30), doses: db.doses, tickets: db.tickets, alerts: db.alerts, messages: db.messages.slice(0, 20), jobs: db.jobs.filter(j => j.status !== 'done').sort((a, b) => a.at - b.at).slice(0, 30), live: liveCalls(), summary: summary() });
   }
   if (req.method === 'POST' && pathname === '/api/prescriptions') return send(res, 200, await savePrescription(checkPrescription(await readJson(req))));
   if (req.method === 'POST' && pathname === '/api/settings') {
-    const { pharmacyPhone } = await readJson(req);
-    if (pharmacyPhone && !MOBILE.test(String(pharmacyPhone))) return send(res, 400, { error: 'Pharmacy number must be a 10-digit mobile' });
-    db.settings.pharmacyPhone = String(pharmacyPhone ?? ''); save();
+    const b = await readJson(req); // only the numbers that were sent change
+    for (const [key, who] of [['pharmacyPhone', 'Pharmacy'], ['doctorPhone', 'Doctor']]) {
+      if (!(key in b)) continue;
+      const v = String(b[key] ?? '').trim();
+      if (v && !MOBILE.test(v)) return send(res, 400, { error: `${who} number must be a 10-digit mobile` });
+      db.settings[key] = v;
+    }
+    save();
     return send(res, 200, db.settings);
   }
+  if (req.method === 'POST' && pathname === '/api/summary/send') {
+    if (!db.settings.doctorPhone) return send(res, 400, { error: 'Add your mobile number first' });
+    return send(res, 200, await sendSummary());
+  }
+  // The doctor's recorded voice intro (16 kHz WAV from the browser), played at the start of every explain call.
+  // Kept in the state, not on disk, so it survives restarts on hosts with Supabase.
+  if (pathname === '/api/intro' && req.method === 'POST') {
+    const wav = await readBytes(req, 600_000); // about 18 s
+    if (wav.length < 8_000 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') return send(res, 400, { error: 'Recording too short or not a WAV file' });
+    db.intro = wav.toString('base64');
+    db.settings.introAt = Date.now(); save();
+    return send(res, 200, { introAt: db.settings.introAt });
+  }
+  if (pathname === '/api/intro' && req.method === 'DELETE') { delete db.intro; delete db.settings.introAt; save(); return send(res, 200, { ok: true }); }
+  if (req.method === 'GET' && pathname === '/intro.wav') return db.intro ? send(res, 200, Buffer.from(db.intro, 'base64'), 'audio/wav') : send(res, 404, 'not found', 'text/plain');
   if (req.method === 'POST' && pathname === '/api/calls/now') {
     const b = await readJson(req);
     if (!['explain', 'dose'].includes(b.type) || (b.type === 'dose' && !SLOTS.includes(b.slot))) return send(res, 400, { error: 'bad call type' });
+    if (b.type === 'dose' && !medsFor(patient(String(b.pid)), b.slot).length) return send(res, 400, { error: 'Every tablet at this time has finished its course' });
     const err = await callNow(String(b.pid), b.type, b.slot ?? null, false, null);
     return err ? send(res, 400, { error: err }) : send(res, 200, { ok: true });
   }

@@ -3,6 +3,14 @@
 
 export const SLOTS = ['morning', 'afternoon', 'night'];
 export const SLOT_TIME = { morning: '8:00 AM', afternoon: '2:00 PM', night: '9:00 PM' };
+export const DAY_MS = 86_400_000;
+
+// Is a medicine still in its course at time `at`? Days count from Save & send; 0 days means until the doctor stops it.
+export const inCourse = (p, m, at = Date.now()) => !m.days || at < (p.savedAt ?? at) + m.days * DAY_MS;
+// The medicines a dose call at `at` is about: due at that slot and not yet finished.
+export const medsFor = (p, slot, at = Date.now()) => (p?.plan?.medicines ?? []).filter(m => m.times.includes(slot) && inCourse(p, m, at));
+// Slots that still have a tablet to take.
+export const activeSlots = (p, at = Date.now()) => SLOTS.filter(slot => medsFor(p, slot, at).length);
 
 // Known medicines -> demo seed colour ('' = doctor must set it). Colours vary by
 // brand and pharmacy, so the doctor can always edit them before approving.

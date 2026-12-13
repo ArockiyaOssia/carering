@@ -342,3 +342,19 @@ small.answer { display: block; margin-top: 2px; }
   .greet span:first-child { opacity: 1; }
   .confetti { display: none; }
 }
+
+/* Doctor's daily summary and voice intro */
+.today { margin-top: 14px; }
+.today-head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; justify-content: space-between; }
+.today-head .section { margin: 0; }
+.today-send { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.today-send label { flex-basis: 100%; }
+.today-send input { width: 150px; }
+.today-list { margin: 10px 0 0; padding-left: 22px; }
+.today-list li { margin-bottom: 6px; font-size: 14px; }
+.today-list li.empty { list-style: none; margin-left: -22px; color: var(--muted); }
+.today-list .why { color: var(--muted); }
+.today-list .why b { color: var(--critical); font-weight: 600; }
+.intro-card { padding: 12px; }
+.intro-card .row { margin: 8px 0 0; flex-wrap: wrap; }
+#introRec.recording { background: var(--critical); border-color: var(--critical); }
