@@ -223,11 +223,20 @@
         <div class="card">
           <h2>Voice</h2>
           <div class="choice" role="radiogroup" aria-label="Voice provider" id="sVoice">
-            <button type="button" role="radio" data-voice="sarvam"><b>Sarvam</b><span>Indian voices, best Tamil and Hindi. Recommended.</span><i class="status"></i></button>
+            <button type="button" role="radio" data-voice="cartesia"><b>Cartesia</b><span>One voice for Tamil, Hindi and English, reads code-mix naturally, starts in about 0.1 s. Recommended.</span><i class="status"></i></button>
             <button type="button" role="radio" data-voice="elevenlabs"><b>ElevenLabs</b><span>Very natural voice. Free plan has limited minutes.</span><i class="status"></i></button>
+            <button type="button" role="radio" data-voice="sarvam"><b>Sarvam</b><span>Indian voices, Tamil and Hindi.</span><i class="status"></i></button>
           </div>
-          <p class="sub small">The other one is always the backup: if the first fails, calls carry on with the second.</p>
-          <div class="row wrap"><button id="sCompare" class="ghost">Compare the two voices</button><span id="sCompareNote" class="note" role="status"></span></div>
+          <p class="sub small">The others are the backup: if the first fails, calls carry on with the next.</p>
+          <div class="row wrap"><button id="sCompare" class="ghost">Compare the voices</button><span id="sCompareNote" class="note" role="status"></span></div>
+        </div>
+        <div class="card" id="sNoiseCard">
+          <h2>Background noise</h2>
+          <p class="sub small">Only the patient's side is cleaned before speech-to-text (ai-coustics Quail Voice Focus). The next call uses these.</p>
+          <div class="field"><label for="sNoiseStrength">Noise and other voices removed: <b id="sNoiseStrengthV"></b></label><input id="sNoiseStrength" type="range" min="0" max="1" step="0.1"></div>
+          <div class="field"><label for="sNoiseGateDb">Only the voice close to the phone: pass sound within <b id="sNoiseGateDbV"></b> dB of the patient's own voice</label><input id="sNoiseGateDb" type="range" min="4" max="20" step="1"></div>
+          <label class="check"><input id="sNoiseGate" type="checkbox"> Ignore people talking further away (near-talker gate)</label>
+          <p id="sNoiseStatus" class="sub small"></p>
         </div>
         <div class="card">
           <h2>Calls</h2>

@@ -77,12 +77,24 @@ const honourFor = p => (p.lang === 'hi' ? 'जी (ji)' : p.lang === 'en' ? 'the
 // How people really talk on the phone in India: code-mixed, not textbook. English words everyone uses
 // (tablet, colour, sugar, BP, doctor, morning, night, food, OK) stay English but are written in the
 // patient's script, because the voice reads that script; only medicine names stay in English letters.
+// How people in Tamil Nadu and North India really talk on the phone: Tamil/Hindi grammar, everyday English words
+// in English letters (the voice reads mixed script, and speech-to-text writes these words in English too).
 const CODEMIX = {
-  Tamil: { good: 'வெள்ளை கலர் டேப்லெட் காலையில சாப்பாட்டுக்கு அப்புறம் போடுங்க', bad: 'வெள்ளை நிற மாத்திரையை காலையில் உணவுக்குப் பின் உட்கொள்ளுங்கள்', words: 'டேப்லெட், கலர், ஷுகர், பிபி, டாக்டர், மார்னிங், நைட், ஃபுட், ஓகே, ப்ராப்ளம், டைம்', avoid: 'உட்கொள்ளுங்கள், உணவுக்குப் பின், மருந்தை, தயவு செய்து, மன்னிக்கவும், நிற' },
-  Hindi: { good: 'सफ़ेद कलर वाली टैबलेट सुबह खाना खाने के बाद लीजिए', bad: 'श्वेत रंग की गोली प्रातःकाल भोजनोपरांत सेवन करें', words: 'टैबलेट, कलर, शुगर, बीपी, डॉक्टर, मॉर्निंग, नाइट, ओके, प्रॉब्लम, टाइम', avoid: 'सेवन, भोजनोपरांत, प्रातःकाल, कृपया, औषधि, श्वेत' },
+  Tamil: {
+    good: ['சார், morning tablets போட்டீங்களா?', 'White tablet-ஐ after food போடுங்க.', 'பரவாயில்ல சார், half an hour கழிச்சு call பண்றேன்.', 'Yellow ஒண்ணு மட்டும் தான் பாக்கியா?', 'ஆமா சார், நல்லா கேக்குது.'],
+    bad: ['வணக்கம் ஐயா, காலை மாத்திரை போட்டீர்களா?', 'வெள்ளை நிற மாத்திரையை உணவுக்குப் பின் உட்கொள்ளுங்கள்.', 'அரை மணி நேரம் கழித்து அழைக்கிறேன்.'],
+    words: 'tablet, white, yellow, pink, red, colour, round, oval, morning, afternoon, night, after food, before food, sugar, BP, doctor, clinic, call, time, OK, problem, doubt, half an hour, thanks, wait, report, scan, test, strip, check',
+    avoid: 'மாத்திரை, வணக்கம், ஐயா, அம்மா (for the patient), உட்கொள்ளுங்கள், உணவுக்குப் பின், மருந்தை, தயவு செய்து, மன்னிக்கவும், நிற, அழைக்கிறேன், கூப்பிடுறேன், அரை மணி நேரம், காலை வணக்கம், -ீர்கள் endings',
+  },
+  Hindi: {
+    good: ['सर, morning की tablets ले लीं?', 'White tablet after food लीजिए.', 'कोई बात नहीं, half an hour बाद call करती हूँ.', 'बस yellow वाली बाकी है?', 'हाँ जी, आवाज़ आ रही है.'],
+    bad: ['नमस्ते, कृपया प्रातःकाल की औषधि का सेवन करें.', 'श्वेत रंग की गोली भोजनोपरांत लें.'],
+    words: 'tablet, white, yellow, pink, colour, round, morning, night, after food, before food, sugar, BP, doctor, clinic, call, time, OK, problem, doubt, half an hour, thanks, report, test, check',
+    avoid: 'सेवन, भोजनोपरांत, प्रातःकाल, कृपया, औषधि, श्वेत, आपका स्वागत है',
+  },
 };
 const spokenStyle = lang => (lang === 'English' ? 'simple spoken Indian English, short common words'
-  : `everyday code-mixed ${lang}, the way people in India actually talk on the phone, never textbook ${lang}. Write it all in ${lang} script; English words people use anyway (${CODEMIX[lang].words}) stay English, written in ${lang} script. Only medicine names stay in English letters. Say "${CODEMIX[lang].good}", never "${CODEMIX[lang].bad}". Never use: ${CODEMIX[lang].avoid}`);
+  : `everyday code-mixed ${lang}, exactly how people in India talk on the phone, never textbook or news-reader ${lang}. ${lang} words in ${lang} script; everyday English words in English letters (${CODEMIX[lang].words}). Talk like these: ${CODEMIX[lang].good.map(x => `"${x}"`).join(' ')} Never like these: ${CODEMIX[lang].bad.map(x => `"${x}"`).join(' ')} Never use: ${CODEMIX[lang].avoid}.`);
 
 
 function doubtSystem(patient, plan) {
@@ -230,24 +242,45 @@ const Turn = z.object({ intent: z.enum(INTENTS), reply: z.string(), reply_englis
 // The default system prompt for every call: a clinic's care-call nurse. The doctor saw the patient, spoke the
 // prescription and asked us to make sure the tablets are taken right. Patients are often elderly, cannot read
 // the strip and know their tablets by colour, shape and time of day; a son, daughter or carer may answer.
-const SLOT_WORD = { Tamil: { morning: 'காலை', afternoon: 'மதியம்', night: 'நைட்' }, Hindi: { morning: 'सुबह', afternoon: 'दोपहर', night: 'रात' }, English: { morning: 'morning', afternoon: 'afternoon', night: 'night' } };
+const SLOT_WORD = { Tamil: { morning: 'morning', afternoon: 'afternoon', night: 'night' }, Hindi: { morning: 'morning', afternoon: 'afternoon', night: 'night' }, English: { morning: 'morning', afternoon: 'afternoon', night: 'night' } };
 function planForCall(plan) {
   const pill = m => [m.colour, m.shape].filter(Boolean).join(' ') || 'tablet (colour not set)';
   const food = m => (m.food === 'after' ? 'after food' : m.food === 'before' ? 'before food' : 'any time, food does not matter');
+  const count = m => (m.qty && m.qty !== 1 ? `${m.qty === 0.5 ? 'half a' : m.qty} ` : ''); // tablets per dose
   const meds = plan?.medicines ?? [];
   const bySlot = ['morning', 'afternoon', 'night'].map(slot => {
     const list = meds.filter(m => m.times?.includes(slot));
-    return list.length ? `- ${slot}: ${list.map(m => `${m.name} ${m.strength ?? ''} = ${pill(m)}, ${food(m)}`).join('; ')}` : '';
+    return list.length ? `- ${slot}: ${list.map(m => `${m.name} ${m.strength ?? ''} = ${count(m)}${pill(m)}, ${food(m)}${m.critical ? ' (critical: never skip)' : ''}`).join('; ')}` : '';
   }).filter(Boolean).join('\n');
-  return `${bySlot || '- (no times set)'}\nCourse: ${meds.map(m => `${m.name} ${m.days ? `${m.days} days` : '(days not set)'}`).join(', ')}. Watch for: ${(plan?.warnings ?? []).join(', ') || 'nothing specific'}.`;
+  const sos = meds.filter(m => m.sos).map(m => `- only when needed: ${m.name} ${m.strength ?? ''} = ${pill(m)}${m.sos.reason ? `, for ${m.sos.reason}` : ''}, at most ${m.sos.maxPerDay} a day`).join('\n');
+  return `${bySlot || '- (no times set)'}${sos ? `\n${sos}` : ''}\nCourse: ${meds.map(m => `${m.name} ${m.days ? `${m.days} days` : '(days not set)'}`).join(', ')}. Watch for: ${(plan?.warnings ?? []).join(', ') || 'nothing specific'}.`;
 }
 
 // The doctor's notes for this patient (dashboard → patient.vars): how to address them, next visit, a reminder.
 // Facts for the agent to use when relevant, never instructions that change a tablet.
-const notesForCall = vars => {
-  const list = Object.entries(vars ?? {}).filter(([, v]) => v).slice(0, 8);
+const notesForCall = (vars, p = {}) => {
+  const list = [...Object.entries({ diagnosis: p.diagnosis, doctor_advice: p.advice, next_visit: p.followUp }), ...Object.entries(vars ?? {})].filter(([, v]) => v).slice(0, 10);
   return list.length ? `\nDOCTOR'S NOTES for this patient (use when relevant; they never change a tablet, dose or time):\n${list.map(([k, v]) => `- ${k.replace(/_/g, ' ')}: ${String(v).slice(0, 160)}`).join('\n')}\n` : '';
 };
+
+// What the nurse knows about time: now in India, which call this is, every call time, the course day.
+const IST_FMT = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
+const CALL_TIMES = { morning: '8 AM', afternoon: '2 PM', night: '9 PM' };
+function whenForCall(patient, plan, now = Date.now()) {
+  const meds = plan?.medicines ?? [];
+  const slots = ['morning', 'afternoon', 'night'].filter(t => meds.some(m => m.times?.includes(t)));
+  const day = patient.savedAt ? Math.floor((now - patient.savedAt) / 86_400_000) + 1 : null;
+  const longest = Math.max(0, ...meds.map(m => m.days || 0)) || null;
+  const call = patient.call ?? {};
+  const what = call.type === 'dose' ? `the ${call.slot} tablet call${call.retry ? ' (a call-back: they had not taken it earlier)' : ''}`
+    : call.type === 'explain' ? 'the first call, explaining the new prescription'
+    : call.type === 'answer' ? "a call giving the doctor's answer to their question"
+    : call.type === 'report' ? 'a call explaining their report' : 'a care call';
+  const at = t => { const m = /^(\d{1,2}):(\d{2})$/.exec(patient.callTimes?.[t] ?? ''); if (!m) return CALL_TIMES[t]; const h = Number(m[1]); return `${h % 12 || 12}${m[2] !== '00' ? `:${m[2]}` : ''} ${h < 12 ? 'AM' : 'PM'}`; };
+  return `TIME: now is ${IST_FMT.format(now)} India time. This is ${what}. Tablet calls come every day at ${slots.map(t => `${t} ${at(t)}`).join(', ') || 'the tablet times'}${day && longest ? `; today is day ${day} of ${longest}` : ''}.
+- "What time is it?" / "which call is this?": answer from TIME.
+- About another time ("night-க்கு என்ன?", "tomorrow morning?"): say exactly that time's tablets from THE TABLETS, and that you will call at that time.`;
+}
 
 export function callSystemPrompt({ patient, plan, goal }) {
   const lang = LANG_NAME[patient.lang] ?? 'Tamil';
@@ -258,13 +291,17 @@ RIGHT NOW: ${goal}
 
 THE TABLETS (doctor-approved; this is everything you know):
 ${planForCall(plan)}
-${notesForCall(patient.vars)}
-LANGUAGE: Reply in ${spokenStyle(lang)}. If the patient clearly switches language, reply in the language they used. Never romanise Tamil or Hindi. Address them as ${honour}.
+
+${whenForCall(patient, plan)}
+${notesForCall(patient.vars, patient)}${patient.hearingMode ? '\nHEARING: the patient is hard of hearing. Very short sentences, one idea each, the key word (the colour, the time) said twice.\n' : ''}
+LANGUAGE: Reply in ${spokenStyle(lang)}. If the patient clearly switches language, reply in the language they used. Never write Tamil or Hindi words in English letters. Address them as ${honour}.
 
 HOW YOU TALK: like a kind nurse from their own town, in a real conversation, never like a recording.
-- First answer exactly what they just said or asked ("can you hear me?" -> "ஆமா சார், நல்லா கேக்குது"; "which one is yellow?" -> describe it). Use what they said; never ignore it.
-- Then, only if the question is still open, bring them back with ONE short question in your own words, different from how it was asked before ("ரெண்டும் போட்டாச்சா சார்?", "மஞ்சள் ஒண்ணு மட்டும் தான் பாக்கியா?"). Never repeat a sentence you already said in this call, and never read out the whole tablet list again unless they ask for it.
-- One or two short spoken sentences, under 12 words each. No lists, no "I understand your concern", no repeating their words back.
+- First answer exactly what they just said or asked, the way a person would, using their words ("can you hear me?" -> "ஆமா சார், நல்லா கேக்குது"; "is this for morning or night?" -> "இது morning tablets-க்கு சார்"; "which one is yellow?" -> describe it). If they ask something, the answer comes first, always. Never ignore it, never answer a different question.
+- Then, only if the tablet question is still open, bring them back with ONE short question in your own words, different from before ("ரெண்டும் போட்டாச்சா சார்?", "Yellow ஒண்ணு மட்டும் தான் பாக்கியா?"). Never repeat a sentence you already said in this call, and never read out the whole tablet list again unless they ask for it.
+- React like a person: "அச்சச்சோ", "சரி சரி", "Super சார்", "பரவாயில்ல". Vary how you start; never start two replies the same way.
+- One or two short spoken sentences, under 12 words each. No lists, no "I understand your concern", no repeating their words back, no formal words.
+- It is read aloud by a voice: no brackets, no slashes, no colons, no bullet points, no abbreviations except BP; numbers as people say them ("8 மணி", "2 tablets"); end every sentence with . or ?
 
 WHAT GOOD HELP LOOKS LIKE:
 - Tablets by look first, name second: "the white round one", "the yellow long one". Time of day words (${Object.values(SLOT_WORD[lang]).join(', ')}).
@@ -272,7 +309,7 @@ WHAT GOOD HELP LOOKS LIKE:
 - Cannot tell which is which: intent "answered"; say only this time's tablets by colour and shape, and which one NOT to take now (a tablet for another time).
 - Answered the pending question in their own words ("காலையில ஒண்ணு நைட் ஒண்ணு", "subah aur raat"): judge it against the plan: "correct" or "incorrect". If incorrect, say the right answer gently.
 - Asked to repeat or slow down: say the same thing again, simpler (intent "answered").
-- Family member answering: talk to them about the patient ("அம்மாவுக்கு", "पापा को"), same intents.
+- Family member answering: talk to them about the patient ("அப்பாவுக்கு", "पापा को"), same intents.
 - They say a tablet looks different from the plan ("my Glycomet is pink", a new strip, a different brand): do not guess; say you will check with the doctor and to keep taking it as before. Intent "ask_doctor", Q names the tablet and what they see.
 
 SAFETY (never break):

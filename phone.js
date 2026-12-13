@@ -92,6 +92,9 @@ export function finish(session, outcome) {
   // Hung up at "anything else?" (the XML path): what the call decided stands.
   if (session.s?.pending) { session.effects.push(...session.s.pending.effects); outcome = session.s.pending.outcome; session.s.pending = null; }
   session.end = outcome;
+  session.durationS = session.answeredAt ? Math.round((Date.now() - session.answeredAt) / 1000) : 0;
+  // Who answered: the family member (the agent switched to talking about the patient), someone else, or the patient.
+  session.identity = !session.answeredAt ? 'not_confirmed' : session.s?.p?.proxy ? 'guardian' : /someone else/.test(outcome ?? '') ? 'someone_else' : 'patient';
   session.onDone?.(session);
   setTimeout(() => sessions.delete(session.id), 10 * 60_000).unref();
 }
@@ -128,7 +131,7 @@ export async function placeCall(base, { p, type, slot, retry, answer, intro }, o
     // Audio for every line first: trial accounts give the TwiML webhook only 5 seconds, and a streamed
     // call should never wait on a voice provider for a line it could have known in advance.
     const lines = [...allLines(s), ...(session.stream ? fillerLines(s.p.lang) : [])];
-    for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.stream ? 'pcm' : 'mp3');
+    for (const lang of new Set(lines.map(l => l.lang))) await prewarm(lines.filter(l => l.lang === lang).map(l => l.text), lang, session.stream ? 'pcm' : 'mp3', Boolean(p.hearingMode));
     if (via === 'plivo') {
       const { id: authId, token, from } = plivo();
       // Plivo calls hangup_url at the end of every call, answered or not.
@@ -161,7 +164,7 @@ export async function placeCall(base, { p, type, slot, retry, answer, intro }, o
 }
 
 // The LLM turn for a phone call, kept under 3 s so Twilio's 5 s webhook limit (Plivo: 60 s) still has room for the audio.
-const who = s => ({ name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor, vars: s.p.vars });
+const who = s => ({ name: s.p.name, lang: s.p.lang, gender: s.p.gender, doctor: s.p.doctor, vars: s.p.vars, savedAt: s.p.savedAt, diagnosis: s.p.diagnosis, advice: s.p.advice, followUp: s.p.followUp, hearingMode: s.p.hearingMode, callTimes: s.p.callTimes, call: { type: s.type, slot: s.slot, retry: s.retry } });
 export const talk = s => req => Promise.race([
   converse({ patient: who(s), plan: s.p.plan, ...req }),
   new Promise(res => setTimeout(() => res({ intent: 'unclear' }), 3000)),
@@ -221,6 +224,7 @@ export async function webhook(route, id, url, raw, headers) {
   const type = session.via === 'plivo' ? 'application/xml; charset=utf-8' : 'text/xml';
   if (route === 'voice') {
     session.status = 'in call';
+    session.answeredAt ??= Date.now();
     session.answered = true;
     if (session.stream) {
       const ws = `${session.base.replace(/^http/, 'ws')}/plivo/stream?id=${id}`;

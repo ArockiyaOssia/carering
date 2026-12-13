@@ -44,7 +44,7 @@ function renderProviders() {
   const c = cfg(), browserTamil = Boolean(voiceFor('ta'));
   const chips = [
     ['Wispr Flow', true],
-    [c.voice ? `${VOICE_NAME[c.voiceFirst] ?? 'Sarvam'} voice${c.voices?.sarvam && c.voices?.elevenlabs ? ' + backup' : ''}` : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
+    [c.voice ? `${VOICE_NAME[c.voiceFirst] ?? 'Sarvam'} voice${Object.values(c.voices ?? {}).filter(Boolean).length > 1 ? ' + backup' : ''}` : browserTamil ? 'Browser voice' : 'Voice key not set', c.voice || browserTamil],
     [c.llm ? c.llm : 'AI key not set', Boolean(c.llm)],
     [c.phone ? `${c.provider} calls${c.stream ? ' (live audio)' : ''}${c.sms ? ' + SMS' : ''}` : 'Calls simulated (phone key not set)', c.phone],
   ];
@@ -990,8 +990,8 @@ const renderReports = initReports({ $, esc, note, post, when, cfg, state: () => 
 
 // ---------- settings: the doctor, the voice and how calls run. Saved on change, no Save button. ----------
 
-const VOICE_NAME = { sarvam: 'Sarvam', elevenlabs: 'ElevenLabs' };
-const COMPARE_LINE = 'வணக்கம் அம்மா, காலையில Glycomet மாத்திரை சாப்பிட்டீங்களா?';
+const VOICE_NAME = { cartesia: 'Cartesia', sarvam: 'Sarvam', elevenlabs: 'ElevenLabs' };
+const COMPARE_LINE = 'சார், morning tablet time ஆச்சு. White Glycomet போட்டீங்களா?';
 async function saveSetting(body) {
   const r = await post('/api/settings', body);
   const j = await r.json();
@@ -1009,8 +1009,17 @@ function renderSettings() {
     b.querySelector('.status').classList.toggle('off', !on);
   }
   for (const b of $('#sCallMode').children) b.setAttribute('aria-checked', String((st.callMode ?? 'live') === b.dataset.mode));
+  const n = c.noise ?? {};
+  for (const [sel, v] of [['#sNoiseStrength', n.strength], ['#sNoiseGateDb', n.gateDb]]) if (document.activeElement !== $(sel) && v != null) $(sel).value = v;
+  $('#sNoiseStrengthV').textContent = n.strength == null ? '' : `${Math.round(n.strength * 100)}%`;
+  $('#sNoiseGateDbV').textContent = n.gateDb ?? '';
+  $('#sNoiseGate').checked = n.gate !== false;
+  for (const sel of ['#sNoiseStrength', '#sNoiseGateDb', '#sNoiseGate']) $(sel).disabled = !c.noiseFilter;
+  $('#sNoiseStatus').textContent = c.noiseFilter ? 'On for live phone calls.' : 'Off: set AIC_SDK_LICENSE on the server to turn it on.';
   const services = [
-    ['Speech to text', c.stt ? `${VOICE_NAME[c.voiceFirst]}${c.voices?.sarvam && c.voices?.elevenlabs ? ', the other as backup' : ''}` : 'the browser'],
+    ['Voice', c.voiceName ?? 'the browser'],
+    ['Speech to text', c.sttName ?? (c.stt ? 'on' : 'the browser')],
+    ['Noise filter', c.noiseFilter ? 'ai-coustics Quail' : 'off'],
     ['AI', c.llm ?? 'offline rules'],
     ['Phone calls', c.phone ? c.provider : 'simulated in the browser'],
     ['SMS', c.sms ? 'Twilio' : 'listed here, not sent'],
@@ -1022,12 +1031,17 @@ function renderSettings() {
 $('#sDoctor').addEventListener('change', e => saveSetting({ doctorName: e.target.value.trim() }));
 $('#sDoctorPhone').addEventListener('change', e => saveSetting({ doctorPhone: e.target.value.trim() }));
 $('#sVoice').onclick = e => { const b = e.target.closest('[data-voice]'); if (b && !b.disabled) saveSetting({ voice: b.dataset.voice }); };
+$('#sNoiseStrength').addEventListener('input', e => { $('#sNoiseStrengthV').textContent = `${Math.round(e.target.value * 100)}%`; });
+$('#sNoiseGateDb').addEventListener('input', e => { $('#sNoiseGateDbV').textContent = e.target.value; });
+$('#sNoiseStrength').addEventListener('change', e => saveSetting({ noise: { strength: Number(e.target.value) } }));
+$('#sNoiseGateDb').addEventListener('change', e => saveSetting({ noise: { gateDb: Number(e.target.value) } }));
+$('#sNoiseGate').addEventListener('change', e => saveSetting({ noise: { gate: e.target.checked } }));
 $('#sCallMode').onclick = e => { const b = e.target.closest('[data-mode]'); if (b) saveSetting({ callMode: b.dataset.mode }); };
 // The same Tamil line from each provider, one after the other, with how long each took to make.
 $('#sCompare').onclick = async () => {
   const b = $('#sCompare'), out = [];
   b.disabled = true;
-  for (const provider of ['sarvam', 'elevenlabs'].filter(p => cfg().voices?.[p])) {
+  for (const provider of ['cartesia', 'elevenlabs', 'sarvam'].filter(p => cfg().voices?.[p])) {
     note('#sCompareNote', `${VOICE_NAME[provider]}…`);
     const t0 = performance.now();
     try {

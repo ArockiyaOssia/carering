@@ -102,7 +102,7 @@ assert.deepEqual(slim(run(dose({ retry: true }), [sp('innum illa'), sp('illa')])
 call = startCall({ type: 'explain', p: saroja });
 out = step(call, { type: 'start' });
 assert.deepEqual(out.say.map(l => l.lang), ['ta']); // opens in the doctor's chosen language (an English opening confused a Tamil-only patient) and asks
-assert.ok(/தமிழ், ஹிந்தி, இங்கிலீஷ்/.test(out.say[0].text) && out.listen.sttLang === 'auto');
+assert.ok(/Tamil, Hindi, English/.test(out.say[0].text) && out.listen.sttLang === 'auto');
 out = step(call, sp('Hello?')); // just picking up says nothing about the language: ask again
 assert.ok(call.phase === 'lang' && out.say[0].lang === 'ta');
 out = step(call, sp('हिंदी में बोलिए'));
@@ -291,7 +291,7 @@ assert.ok(!store.summaryDue());
   assert.ok(!o.llm && c.phase === 'dose' && /போட்டீங்களா/.test(o.say.at(-1).text));
   // Can't find a tablet: described by look first; still not found: the doctor hears (a possible substitute).
   c = begin(); o = step(c, sp('வெள்ளை போட்டேன், மஞ்சள் கலர் மாத்திரை கிடைக்கல'));
-  assert.ok(c.phase === 'help' && o.say.some(l => /மஞ்சள் கலர்/.test(l.text) && /Telma/.test(l.text)));
+  assert.ok(c.phase === 'help' && o.say.some(l => /yellow/.test(l.text) && /Telma/.test(l.text)));
   o = step(c, sp('ரெண்டும் வெள்ளையா தான் இருக்கு, மஞ்சள் இல்லையே'));
   assert.ok([...o.effects, ...(c.pending?.effects ?? [])].some(e => e.kind === 'ticket' && /cannot find Telma/.test(e.question)));
   // Explain call: opens in the doctor's language; "speak Tamil" in Tamil repeats the question instead of "இல்ல மேடம்".
@@ -323,17 +323,29 @@ assert.ok(!store.summaryDue());
   o = step(c, sp('எந்த color?'));
   assert.ok(o.say[0].text.length < 60, 'the second time is short');
   o = step(c, sp('White color-ஆ?'));
-  assert.match(o.say[0].text, /^ஆமா.*வெள்ளை.*அதோட மஞ்சள்/);
+  assert.match(o.say[0].text, /^ஆமா.*white.*அதோட yellow/);
   const w = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(w, { type: 'start' });
   assert.ok(step(w, sp('மஞ்சள் எதுக்கு குடுத்திருக்காங்க?')).llm, '"why the yellow one?" is a real question for the model, not "is it this one?"');
   // Third call: "is this call for morning or night?" and the wait line said once.
   const t = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(t, { type: 'start' });
   step(t, sp('இல்லையே'));
   let q = step(t, sp('இப்போ நீங்க call பண்ண time காலையிலயா இல்ல night-ஆ?'));
-  assert.match(q.say[0].text, /^இது காலை மாத்திரைக்கான call.*வெள்ளை.*மஞ்சள்/);
+  assert.match(q.say[0].text, /^இது morning tablets-க்கான call.*white.*yellow/);
   const waits = [];
   for (const x of ['ம்', 'அதை மட்டும் சொல்லு', 'ம்']) waits.push(...step(t, sp(x)).say.map(l => l.text));
   assert.ok(waits.filter(l => /நான் லைன்ல இருக்கேன்/.test(l)).length <= 1, 'the full wait line is said once');
+  // Time questions: the time now, another time's tablets, the next calls. Never "now" tablets for a night question.
+  const tm = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(tm, { type: 'start' });
+  q = step(tm, sp('இப்போ டைம் என்ன?'));
+  assert.match(q.say[0].text, /^இப்போ \d{1,2}:\d\d [AP]M சார். இது morning/);
+  q = step(tm, sp('night-க்கு என்ன பண்ணனும்?'));
+  assert.ok(/^Night-க்கு .*Glycomet.*Atorva.*9 PM-க்கு call/.test(q.say[0].text) && !/Telma/.test(q.say[0].text), q.say[0].text);
+  q = step(tm, sp('நாளைக்கு morning எப்போ call பண்ணுவீங்க?'));
+  assert.match(q.say[0].text, /morning 8 AM-க்கு call பண்றேன்/);
+  // The call prompt knows the time, which call this is and every call time.
+  const { callSystemPrompt: csp } = await import('./llm.js');
+  const tp = csp({ patient: { ...jeeva, savedAt: Date.now() - 86_400_000, call: { type: 'dose', slot: 'morning' } }, plan: jeeva.plan, goal: 'g' });
+  assert.ok(/TIME: now is .* India time\. This is the morning tablet call\. Tablet calls come every day at morning 8 AM, night 9 PM; today is day 2 of/.test(tp));
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });
@@ -341,7 +353,7 @@ assert.ok(!store.summaryDue());
   o = step(c, sp('போட்டுட்டேன்'));
   assert.equal(c.phase, 'closing');
   o = step(c, sp('நைட்டுக்கு எது?'));
-  assert.ok(/நைட்: .*Glycomet.*Atorva/.test(o.say[0].text), 'night = white Glycomet AND pink Atorva (the model said only pink)');
+  assert.ok(/Night-க்கு .*Glycomet.*Atorva/.test(o.say[0].text), 'night = white Glycomet AND pink Atorva (the model said only pink)');
   o = step(c, sp('நாளைக்கு என்ன மாத்திரை போடணும்?'));
   o = step(c, sp('சரி, அவ்வளவு தான்'));
   assert.ok(/taken/.test(o.end) && o.effects.some(e => e.kind === 'dose' && e.status === 'taken'), 'a schedule question at the close keeps the confirmed dose');

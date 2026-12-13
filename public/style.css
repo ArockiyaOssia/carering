@@ -434,3 +434,8 @@ small.answer { display: block; margin-top: 2px; }
   .tabs { width: 100%; }
   .tabs button { flex: 1 1 0; min-width: 0; padding: 7px 6px; font-size: 13px; justify-content: center; text-align: center; white-space: nowrap; }
 }
+
+/* Settings: background-noise controls */
+#sNoiseCard input[type=range] { width: 100%; }
+#sNoiseCard .check { display: flex; gap: 10px; align-items: center; justify-content: flex-start; margin: 8px 0; font-size: 15px; }
+#sNoiseCard .check input { width: 18px; height: 18px; margin: 0; flex: none; }
