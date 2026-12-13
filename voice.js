@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 const DIR = process.env.CARERING_TTS_DIR ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache', 'tts'); // tests use a scratch folder
 const LANG = { ta: 'ta-IN', hi: 'hi-IN', en: 'en-IN', auto: 'unknown' };
 const SPEAKER = { ta: 'kavitha', hi: 'priya', en: 'priya' }; // bulbul:v3 voices
-// The free plan can use only ElevenLabs' built-in voices; Sarah speaks clear Tamil and Hindi with this model.
-const ELEVEN = { voice: process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL', model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2' };
+// The free plan can use only ElevenLabs' built-in voices (library voices return 402); Bella: professional, warm.
+const ELEVEN = { voice: process.env.ELEVENLABS_VOICE_ID || 'hpp4J3VqNfWAUOO0d1Us', model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2' };
 const ELEVEN_LANG = { tam: 'ta-IN', ta: 'ta-IN', hin: 'hi-IN', hi: 'hi-IN', eng: 'en-IN', en: 'en-IN' };
 const pending = new Map();
 
