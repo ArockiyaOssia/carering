@@ -364,6 +364,11 @@ assert.ok(!store.summaryDue());
   assert.equal(step(lc, { type: 'llm', intent: 'taken', reply: 'சரி' }).end, null, "the model's 'taken' for that line is ignored");
   q = step(lc, sp('yellow tablet round-ஆ இருக்கு'));
   assert.ok(/இப்போ எடுக்க வேண்டாம்/.test(q.say[0].text) && q.effects.some(e => e.kind === 'ticket'), 'a different shape: not now, the doctor hears');
+  // Review: a symptom that names a tablet is never "that's the right tablet"; "சொல்லலாம்" is not "I didn't say".
+  const sy = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(sy, { type: 'start' });
+  q = step(sy, sp('white tablet சாப்பிட்டு தலை சுத்துற மாதிரி இருக்கு'));
+  assert.ok(!q.say.some(l => /அது சரி தான்/.test(l.text)), 'a symptom goes to the danger check or the model');
+  assert.notEqual((await import('./public/core.js')).classify('ரெண்டும் போட்டுட்டேன், உங்ககிட்ட சொல்லலாம்னு இருந்தேன்').intent, 'not_taken');
   // The model naming only some of the tablets due now gets the full list after it.
   const g = startCall({ type: 'dose', p: jeeva, slot: 'morning' }); step(g, { type: 'start' });
   q = step(g, { type: 'llm', intent: 'answered', reply: 'காலைல வெள்ளை Glycomet போடுங்க.' });

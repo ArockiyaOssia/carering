@@ -154,9 +154,11 @@ export function step(s, input) {
   // "don't take it, I'll ask the doctor" if the shape is different. Never a call-back or "take it now?" for this.
   const SHAPE_SAY = { round: /round|உருண்டை|ரவுண்ட்|गोल/i, oval: /oval|ஓவல்|முட்டை|ओवल|अंडाकार/i, long: /long|நீள|लंबी/i, capsule: /capsule|கேப்ஸ்யூல்|कैप्सूल/i };
   const lookCheck = text => {
-    if (classify(text).intent === 'taken' && !isQuestionBack(text)) return null;
+    const c = classify(text);
+    if ((c.intent === 'taken' && !isQuestionBack(text)) || c.intent === 'red_flag') return null;
+    if (/தலை|வலி|சுத்து|மயக்க|வாந்தி|மூச்சு|வீங்க|pain|dizz|giddy|vomit|faint|breath|swell|चक्कर|दर्द|उल्टी|सांस|सूजन/i.test(text)) return null; // a symptom: the danger-sign path, never "that's the right tablet"
     const shape = Object.keys(SHAPE_SAY).find(k => SHAPE_SAY[k].test(text));
-    const looksWord = shape || /different|வேற மாதிரி|மாதிரி இருக்கு|மாதிரி இருக்கே|looks|दिख|अलग/i.test(text);
+    const looksWord = shape || /different|வேற மாதிரி|வேற colour|looks different|अलग/i.test(text);
     const named = [...new Set(medMentions(text, s.p.plan.medicines).map(m => s.p.plan.medicines[m.med]))];
     if (!looksWord || named.length !== 1) return null;
     const med = named[0], due = s.meds.includes(med);

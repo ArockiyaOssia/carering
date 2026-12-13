@@ -309,7 +309,7 @@ const SIGNALS = {
 };
 export function signals(text) { const t = norm(text); return Object.fromEntries(Object.entries(SIGNALS).map(([k, list]) => [k, any(t, list)])); }
 
-const SAID_NOT = /சொல்லவில்லை|சொல்லலை|சொல்லல|சொல்லவே இல்ல|சொல்லவே இல்லை|didn.?t say|did not say|never said|नहीं कहा|नहीं बोला/i;
+const SAID_NOT = /சொல்லவில்லை|சொல்லலை|சொல்லல(?![\u0BBE-\u0BCD])|சொல்லவே இல்ல|didn.?t say|did not say|never said|नहीं कहा|नहीं बोला/i; // "சொல்லல" but never "சொல்லலாம்"
 // A question back ("it's the white round one, right?") is never a yes, whatever words are in it.
 export const isQuestionBack = t => /[?？]\s*$|தானே|தானா|right\s*\?|isn.?t it|है ना|ना\s*\?/i.test(String(t ?? '').trim());
 export function classify(text) {

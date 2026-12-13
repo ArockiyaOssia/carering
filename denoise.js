@@ -113,7 +113,8 @@ function remoteQuail(url, strength) {
   ws.on('open', () => { open = true; });
   ws.on('message', data => {
     const i = inflight.shift(); if (i == null) return;
-    cleaned.set(i, Buffer.from(data)); stats.back++;
+    stats.back++;
+    if (i >= n - lagFrames) cleaned.set(i, Buffer.from(data)); // already played out raw: drop it, never keep it
     if (stats.back % 50 === 0) stats.rttMs.push(Math.round(performance.now() - sentAt.get(i))); // a sample a second
     sentAt.delete(i);
   });
