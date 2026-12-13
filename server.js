@@ -137,7 +137,7 @@ function overBudget(req, now = Date.now()) {
 // audio it fetches are outside it (they are checked by signature and unguessable ids instead).
 const PIN = process.env.CLINIC_PIN ? String(process.env.CLINIC_PIN) : '';
 const pinToken = () => createHmac('sha256', PIN).update('carering-clinic').digest('hex');
-const OPEN = /^\/(?:api\/config|api\/login|login(?:\.html)?|style\.css|tts\/.*|(?:twilio|plivo)\/.*|api\/family\/[A-Za-z0-9_-]+(?:\/question)?)$/; // family links carry their own token
+const OPEN = /^\/(?:api\/config|api\/login|login(?:\.html)?|style\.css|tts\/.*|(?:twilio|plivo)\/.*|api\/family\/[A-Za-z0-9_-]+(?:\/question)?|family\/[A-Za-z0-9_-]{20,40}\/?|v2\/?|v2\/index\.html|v2\/[\w/-]+\.(?:js|css)|core\.js)$/; // family links carry their own token; the v2 landing page, sign-in and family page need the v2 files (code only, no data)
 function signedIn(req) {
   if (!PIN) return true;
   const got = /(?:^|;\s*)cr_pin=([0-9a-f]{64})/.exec(String(req.headers.cookie ?? ''))?.[1] ?? '';
@@ -384,7 +384,9 @@ async function route(req, res, url) {
   }
 
   if (req.method !== 'GET') return send(res, 405, { error: 'method' });
-  const file = path.join(ROOT, path.normalize(decodeURIComponent(pathname === '/' ? '/index.html' : pathname)));
+  // A guardian's private link (texted by sendFamilyLink) opens the v2 family view; its data comes from /api/family/:token.
+  if (/^\/family\/[A-Za-z0-9_-]{20,40}\/?$/.test(pathname)) return send(res, 200, await readFile(path.join(ROOT, 'v2', 'index.html')), TYPES['.html']);
+  const file = path.join(ROOT, path.normalize(decodeURIComponent(pathname.endsWith('/') ? `${pathname}index.html` : pathname))); // a folder serves its index.html (/, /v2/)
   if (!file.startsWith(ROOT + path.sep)) return send(res, 403, 'forbidden', 'text/plain');
   send(res, 200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream');
 }

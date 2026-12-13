@@ -1,0 +1,56 @@
+<!doctype html><title>CareRing v2 button test</title><body><p style="font:14px system-ui">Clicks every button and link on every screen as doctor, patient and visitor (sample data; resets this browser's sample data). Problems are listed below.</p><iframe id="f" width="1300" height="1000"></iframe><pre id="log"></pre><script type="module">
+const f = document.getElementById('f'), log = m => (document.getElementById('log').textContent += m + '\n');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const W = () => f.contentWindow, D = () => f.contentDocument;
+let errors = [];
+const hook = () => { W().addEventListener('error', e => errors.push(e.message)); W().addEventListener('unhandledrejection', e => errors.push(String(e.reason?.message ?? e.reason))); };
+let L = 0; const load = src => new Promise(r => { f.onload = () => { hook(); r(); }; f.src = src.replace('?api=mock', `?api=mock&r=${++L}`); });
+let n = 0;
+const go = async path => { W().location.hash = `#${path}?c=${++n}`; for (let t = 0; t < 40; t++) { await wait(100); const v = D().querySelector('#view'); if (v && !v.querySelector('.skeleton') && v.innerHTML.length > 50) break; } await wait(250); };
+const SKIP = el => el.matches('[href^="tel:"], #mic, #rec, #resetMock, #signOut, [onclick*="history"], [onclick*="print"], [onclick*="reload"], #sample') ;
+const label = el => (el.getAttribute('aria-label') || el.textContent || el.id || el.className).replace(/\s+/g, ' ').trim().slice(0, 40);
+const ROUTES = {
+  doctor: ['/', '/prescriptions', '/reports', '/pharmacy', '/new', '/patients/p1', '/patients/p3', '/calls', '/calls/c-p1--1-night', '/reports/new', '/settings', '/family/p1', '/chart/p1'],
+  patient: ['/family/p1', '/chart/p1', '/mypharmacy/p1'],
+  public: ['/', '/login/doctor', '/login/patient'],
+};
+const SESS = { doctor: { role: 'doctor' }, patient: { role: 'patient', key: 'p1', name: 'Saroja' }, public: null };
+let total = 0, problems = 0;
+try {
+await load('/v2/?api=mock#/');
+W().localStorage.setItem('carering.v2.mock', ''); // fresh sample data
+for (const [role, routes] of Object.entries(ROUTES)) {
+  SESS[role] ? W().localStorage.setItem('carering.v2.session', JSON.stringify(SESS[role])) : W().localStorage.removeItem('carering.v2.session');
+  await load('/v2/?api=mock#/');
+  for (const path of routes) {
+    await go(path);
+    const count = [...D().querySelectorAll('#app a[href], #app button')].filter(el => el.offsetParent && !SKIP(el)).length;
+    for (let i = 0; i < count; i++) {
+      await go(path);
+      const els = [...D().querySelectorAll('#app a[href], #app button')].filter(el => el.offsetParent && !SKIP(el));
+      const el = els[i]; if (!el) continue;
+      total++;
+      const name = label(el), href = el.getAttribute('href'), before = D().querySelector('#app').innerHTML, hashBefore = W().location.hash;
+      errors = [];
+      if (el.disabled) continue;
+      D().querySelectorAll('.toast').forEach(t => t.remove()); // a message left over from the last click is not this button's
+      el.click(); await wait(600);
+      const toastAny = D().querySelector('.toast'), dlg = D().querySelector('dialog[open]'), toastErr = D().querySelector('.toast.err')?.textContent, after = D().querySelector('#app')?.innerHTML;
+      const moved = W().location.hash !== hashBefore, changed = after !== before;
+      let problem = '';
+      if (errors.length) problem = `JS error: ${errors.join(' | ')}`;
+      else if (toastErr) problem = `error toast: ${toastErr}`;
+      else if (href?.startsWith('#') && href !== '#/' && moved && /^#\/(\?|$)/.test(W().location.hash) && !/^#\/(\?|$)/.test(href)) problem = `link ${href} bounced to Home`;
+      else if (!dlg && !moved && !changed && !toastAny && !href?.startsWith('http') && el.getAttribute('aria-pressed') !== 'true' && el.getAttribute('aria-current') !== 'page') problem = 'no visible effect'; // re-pressing the current choice is fine
+      if (problem) { problems++; log(`[${role}] ${path} · "${name}" → ${problem}`); }
+      D().querySelectorAll('dialog[open]').forEach(d => d.remove());
+    }
+  }
+}
+// sign out from Home (the bug that was reported)
+W().localStorage.setItem('carering.v2.session', JSON.stringify({ role: 'doctor' })); await load('/v2/?api=mock#/'); await wait(800);
+D().querySelector('#signOut').click(); await wait(800);
+log(`sign out from Home → landing shown: ${!!D().querySelector('.lp-hero')}, session cleared: ${!W().localStorage.getItem('carering.v2.session')}`);
+log(`DONE: clicked ${total} buttons/links, ${problems} problem(s)`);
+} catch (e) { log('CRAWLER ERROR ' + e.stack); }
+</script></body>
